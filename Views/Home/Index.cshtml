@@ -1,0 +1,60 @@
+@{
+    ViewData["Title"] = "Network Server";
+}
+
+<div class="container py-4">
+    <h1>C# Network Server</h1>
+    <p>ASP.NET Core MVC + DHCP + DNS + Gateway</p>
+
+    <div class="row g-4 mt-2">
+        <div class="col-md-4">
+            <div class="card h-100">
+                <div class="card-header">DNS Server</div>
+                <div class="card-body">
+                    <p>UDP :53</p>
+                    <table class="table table-sm">
+                        <thead><tr><th>Domain</th><th>IP</th></tr></thead>
+                        <tbody>
+                        @foreach (var record in ViewBag.DnsRecords)
+                        {
+                            <tr><td>@record.Key</td><td>@record.Value</td></tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-md-4">
+            <div class="card h-100">
+                <div class="card-header">DHCP Server</div>
+                <div class="card-body">
+                    <p>UDP :67 / :68</p>
+                    <table class="table table-sm">
+                        <thead><tr><th>MAC</th><th>IP</th></tr></thead>
+                        <tbody>
+                        @foreach (var lease in ViewBag.DhcpLeases)
+                        {
+                            <tr><td>@lease.Key</td><td>@lease.Value</td></tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-md-4">
+            <div class="card h-100">
+                <div class="card-header">Gateway Server</div>
+                <div class="card-body">
+                    <p>Gateway: @ViewBag.Gateway.Address</p>
+                    <p>Subnet: @ViewBag.Gateway.SubnetMask</p>
+                    <p>Network interface: @(ViewBag.Gateway.InterfaceUp ? "Up" : "Down")</p>
+                    <span class="badge @(ViewBag.Gateway.IpForwardingEnabled ? "bg-success" : "bg-secondary")">
+                        IP forwarding @(ViewBag.Gateway.IpForwardingEnabled ? "enabled" : "disabled")
+                    </span>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
