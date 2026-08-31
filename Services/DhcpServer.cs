@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using Microsoft.Extensions.Logging;
 
 namespace NetworkServer.Services;
 
@@ -39,36 +40,58 @@ public class DhcpServer
         while (!cancellationToken.IsCancellationRequested)
         {
             var request = await _udp.ReceiveAsync(cancellationToken);
-            try { await ProcessPacket(request.Buffer); }
-            catch (Exception ex) { _logger.LogError(ex, "DHCP request error"); }
+            try 
+            { 
+                await ProcessPacket(request.Buffer); 
+            }
+            catch (Exception ex) 
+            { 
+                _logger.LogError(ex, "DHCP request error"); 
+            }
         }
     }
 
     private async Task ProcessPacket(byte[] packet)
     {
+        // Standart DHCP paket minimal 240 bayt bo'ladi va BootRequest (1) bo'lishi kerak
         if (packet.Length < 240 || packet[0] != 1) return;
 
-        uint xid = ReadUInt32(packet, 4);
-        var mac = packet.Skip(28).Take(16).ToArray();
+        // 1. Transaction ID (xid) baytlarini xuddi o'zidek olish (4 bayt)
+        byte[] xidBytes = new byte[4];
+        Array.Copy(packet, 4, xidBytes, 0, 4);
+
+        // 2. MAC address uzunligi packet[2] (hlen) dan olinadi (Ethernet uchun 6 bayt)
+        byte hlen = packet[2];
+        if (hlen == 0 || hlen > 16) hlen = 6;
+
+        byte[] mac = new byte[hlen];
+        Array.Copy(packet, 28, mac, 0, hlen);
+
         byte messageType = GetMessageType(packet);
 
         _logger.LogInformation("DHCP message {Type} from {Mac}", messageType, Convert.ToHexString(mac));
 
-        if (messageType == 1) await SendOffer(xid, mac);
-        else if (messageType == 3) await SendAck(xid, mac);
+        if (messageType == 1)      // DISCOVER -> OFFER (2)
+        {
+            await SendOffer(xidBytes, mac);
+        }
+        else if (messageType == 3) // REQUEST -> ACK (5)
+        {
+            await SendAck(xidBytes, mac);
+        }
     }
 
-    private async Task SendOffer(uint xid, byte[] mac)
+    private async Task SendOffer(byte[] xidBytes, byte[] mac)
     {
         var ip = GetLease(mac);
-        await Send(BuildResponse(xid, mac, ip, 2));
+        await Send(BuildResponse(xidBytes, mac, ip, 2));
         _logger.LogInformation("DHCP OFFER: {IP}", ip);
     }
 
-    private async Task SendAck(uint xid, byte[] mac)
+    private async Task SendAck(byte[] xidBytes, byte[] mac)
     {
         var ip = GetLease(mac);
-        await Send(BuildResponse(xid, mac, ip, 5));
+        await Send(BuildResponse(xidBytes, mac, ip, 5));
         _logger.LogInformation("DHCP ACK: {IP}", ip);
     }
 
@@ -92,44 +115,101 @@ public class DhcpServer
         throw new InvalidOperationException("DHCP pool exhausted.");
     }
 
-    private byte[] BuildResponse(uint xid, byte[] mac, IPAddress clientIp, byte messageType)
+    private byte[] BuildResponse(byte[] xidBytes, byte[] mac, IPAddress clientIp, byte messageType)
     {
-        var buffer = new byte[576];
+        var response = new byte[300];
 
-        buffer[0] = 2; buffer[1] = 1; buffer[2] = 6;
-        WriteUInt32(buffer, 4, xid);
-        clientIp.GetAddressBytes().CopyTo(buffer, 16);
-        _serverIp.GetAddressBytes().CopyTo(buffer, 20);
-        Array.Copy(mac, 0, buffer, 28, Math.Min(mac.Length, 16));
+        response[0] = 2;               // BootReply
+        response[1] = 1;               // Ethernet
+        response[2] = (byte)mac.Length; // 6 bayt
+        response[3] = 0;               // Hops
 
-        buffer[236] = 99; buffer[237] = 130;
-        buffer[238] = 83; buffer[239] = 99;
+        // Transaction ID (xid)
+        Array.Copy(xidBytes, 0, response, 4, 4);
 
-        using var ms = new MemoryStream(buffer);
-        ms.Position = 240;
+        // Flags: Broadcast (0x8000) - Windows 10 uchun shart
+        response[10] = 0x80;
+        response[11] = 0x00;
 
-        WriteOption(ms, 53, [messageType]);
-        WriteOption(ms, 1, _subnetMask.GetAddressBytes());
-        WriteOption(ms, 3, _gateway.GetAddressBytes());
-        WriteOption(ms, 6, _dns.GetAddressBytes());
-        WriteOption(ms, 51, [0, 0, 14, 16]);
-        WriteOption(ms, 54, _serverIp.GetAddressBytes());
+        // Your (Client) IP Address (yiaddr)
+        Array.Copy(clientIp.GetAddressBytes(), 0, response, 16, 4);
 
-        ms.WriteByte(255);
-        return buffer;
-    }
+        // Server IP Address (siaddr)
+        Array.Copy(_serverIp.GetAddressBytes(), 0, response, 20, 4);
 
-    private static void WriteOption(Stream stream, byte type, byte[] data)
-    {
-        stream.WriteByte(type);
-        stream.WriteByte((byte)data.Length);
-        stream.Write(data);
+        // Client Hardware Address (chaddr)
+        Array.Copy(mac, 0, response, 28, mac.Length);
+
+        // Magic Cookie (99.130.83.99)
+        response[236] = 99;
+        response[237] = 130;
+        response[238] = 83;
+        response[239] = 99;
+
+        int idx = 240;
+
+        // Option 53: DHCP Message Type
+        response[idx++] = 53;
+        response[idx++] = 1;
+        response[idx++] = messageType;
+
+        // Option 54: Server Identifier
+        response[idx++] = 54;
+        response[idx++] = 4;
+        Array.Copy(_serverIp.GetAddressBytes(), 0, response, idx, 4);
+        idx += 4;
+
+        // Option 51: Lease Time (86400 sekund = 1 kun)
+        response[idx++] = 51;
+        response[idx++] = 4;
+        response[idx++] = 0; response[idx++] = 1; response[idx++] = 0x51; response[idx++] = 0x80;
+
+        // Option 1: Subnet Mask
+        response[idx++] = 1;
+        response[idx++] = 4;
+        Array.Copy(_subnetMask.GetAddressBytes(), 0, response, idx, 4);
+        idx += 4;
+
+        // Option 3: Gateway / Router
+        response[idx++] = 3;
+        response[idx++] = 4;
+        Array.Copy(_gateway.GetAddressBytes(), 0, response, idx, 4);
+        idx += 4;
+
+        // Option 6: DNS Server
+        response[idx++] = 6;
+        response[idx++] = 4;
+        Array.Copy(_dns.GetAddressBytes(), 0, response, idx, 4);
+        idx += 4;
+
+        // Option 255: End
+        response[idx++] = 255;
+
+        // Faqat shakllangan hajm bo'yicha nusxalash
+        byte[] finalPacket = new byte[idx];
+        Array.Copy(response, 0, finalPacket, 0, idx);
+
+        return finalPacket;
     }
 
     private async Task Send(byte[] packet)
     {
-        await _udp!.SendAsync(packet, packet.Length,
-            new IPEndPoint(IPAddress.Broadcast, 68));
+        try
+        {
+            using var sendSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            sendSocket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            sendSocket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.Broadcast, true);
+
+            // Socket faqat ko'rsatilgan server IP ga bog'lanadi
+            sendSocket.Bind(new IPEndPoint(_serverIp, 67));
+
+            var endpoint = new IPEndPoint(IPAddress.Broadcast, 68);
+            await sendSocket.SendToAsync(packet, SocketFlags.None, endpoint);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "DHCP Send error");
+        }
     }
 
     private static byte GetMessageType(byte[] packet)
@@ -143,7 +223,9 @@ public class DhcpServer
             if (i >= packet.Length) break;
 
             byte length = packet[i++];
-            if (option == 53 && length == 1) return packet[i];
+            if (option == 53 && length == 1 && i < packet.Length) 
+                return packet[i];
+            
             i += length;
         }
         return 0;
@@ -161,18 +243,6 @@ public class DhcpServer
             (byte)(value >> 24), (byte)(value >> 16),
             (byte)(value >> 8), (byte)value
         ]);
-
-    private static uint ReadUInt32(byte[] b, int o) =>
-        ((uint)b[o] << 24) | ((uint)b[o + 1] << 16) |
-        ((uint)b[o + 2] << 8) | b[o + 3];
-
-    private static void WriteUInt32(byte[] b, int o, uint value)
-    {
-        b[o] = (byte)(value >> 24);
-        b[o + 1] = (byte)(value >> 16);
-        b[o + 2] = (byte)(value >> 8);
-        b[o + 3] = (byte)value;
-    }
 
     public IReadOnlyDictionary<string, IPAddress> GetLeases() => _leases;
 }
