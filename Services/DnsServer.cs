@@ -26,11 +26,28 @@ public class DnsServer
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        _udp = new UdpClient();
-        _udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-        _udp.Client.Bind(new IPEndPoint(IPAddress.Any, 53));
+        try
+        {
+            _udp = new UdpClient(AddressFamily.InterNetwork);
+            _udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            _udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, false);
+            
+            // Bind to the gateway address specifically
+            var gatewayAddress = IPAddress.Parse("192.168.10.1");
+            _udp.Client.Bind(new IPEndPoint(gatewayAddress, 53));
 
-        _logger.LogInformation("DNS Server started on UDP :53");
+            _logger.LogInformation("DNS Server started on UDP 192.168.10.1:53");
+        }
+        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AccessDenied)
+        {
+            _logger.LogError("Failed to bind to port 53. DNS server requires administrator privileges or port forwarding.");
+            throw;
+        }
+        catch (SocketException ex)
+        {
+            _logger.LogError(ex, "Failed to bind DNS server to port 53");
+            throw;
+        }
 
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -90,7 +107,7 @@ public class DnsServer
         WriteUInt16(ms, 1); WriteUInt16(ms, 1);
         WriteUInt16(ms, 0); WriteUInt16(ms, 0);
 
-        ms.Write(request, 12, questionEnd + 4 - 12);
+        ms.Write(request, 12, questionEnd - 12);
 
         ms.WriteByte(0xC0); ms.WriteByte(0x0C);
         WriteUInt16(ms, 1); WriteUInt16(ms, 1);
