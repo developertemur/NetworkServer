@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Numerics;
 
 namespace NetworkServer.Services;
 
@@ -47,21 +48,34 @@ public sealed class GatewayServer
         if (!_options.EnableIpForwarding)
             throw new InvalidOperationException("Gateway.EnableIpForwarding must be true when Linux gateway configuration is enabled.");
 
-        await RunCommandAsync("ip", ["addr", "replace", $"{_options.Address}/{ToPrefixLength(_options.SubnetMask)}", "dev", _options.LanInterface], cancellationToken);
+        int prefixLength = ToPrefixLength(_options.SubnetMask);
+        string networkCidr = GetNetworkAddress(_options.Address, _options.SubnetMask) + $"/{prefixLength}";
+
+        // 1. IP manzilni LAN interfeysiga biriktirish va interfeysni ko'tarish
+        await RunCommandAsync("ip", ["addr", "replace", $"{_options.Address}/{prefixLength}", "dev", _options.LanInterface], cancellationToken);
         await RunCommandAsync("ip", ["link", "set", "dev", _options.LanInterface, "up"], cancellationToken);
+        
+        // 2. IP Forwarding-ni yoqish
         await RunCommandAsync("sysctl", ["-w", "net.ipv4.ip_forward=1"], cancellationToken);
 
+        // 3. DHCP (UDP 67, 68) paketlariga ruxsat berish
+        await EnsureIptablesRuleAsync(["-A", "INPUT", "-i", _options.LanInterface, "-p", "udp", "--dport", "67:68", "--sport", "67:68", "-j", "ACCEPT"], cancellationToken);
+
+        // 4. Trafikni yo'naltirish (FORWARD chain)
         await EnsureIptablesRuleAsync(["-A", "FORWARD", "-i", _options.LanInterface, "-o", _options.WanInterface, "-j", "ACCEPT"], cancellationToken);
         await EnsureIptablesRuleAsync(["-A", "FORWARD", "-i", _options.WanInterface, "-o", _options.LanInterface, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"], cancellationToken);
-        await EnsureIptablesRuleAsync(["-t", "nat", "-A", "POSTROUTING", "-s", $"{_options.Address}/{ToPrefixLength(_options.SubnetMask)}", "-o", _options.WanInterface, "-j", "MASQUERADE"], cancellationToken);
 
-        _logger.LogInformation("Linux gateway configured: {LanInterface} -> {WanInterface}", _options.LanInterface, _options.WanInterface);
+        // 5. NAT / MASQUERADE (Butun LAN subneti uchun)
+        await EnsureIptablesRuleAsync(["-t", "nat", "-A", "POSTROUTING", "-s", networkCidr, "-o", _options.WanInterface, "-j", "MASQUERADE"], cancellationToken);
+
+        _logger.LogInformation("Linux gateway configured successfully: {LanInterface} ({Subnet}) -> {WanInterface}", 
+            _options.LanInterface, networkCidr, _options.WanInterface);
     }
 
     public GatewayStatus GetStatus()
     {
         var interfaceUp = NetworkInterface.GetAllNetworkInterfaces()
-            .Any(networkInterface => networkInterface.OperationalStatus == OperationalStatus.Up);
+            .Any(networkInterface => networkInterface.Name == _options.LanInterface && networkInterface.OperationalStatus == OperationalStatus.Up);
 
         return new GatewayStatus(_options.Address, _options.SubnetMask, interfaceUp, _options.EnableIpForwarding);
     }
@@ -70,9 +84,10 @@ public sealed class GatewayServer
     {
         var status = GetStatus();
         _logger.LogInformation(
-            "Gateway configured at {Address}/{SubnetMask}; network interface up: {InterfaceUp}; IP forwarding enabled: {IpForwarding}",
+            "Gateway status: {Address}/{SubnetMask}; Interface ({LanInt}) up: {InterfaceUp}; IP forwarding: {IpForwarding}",
             status.Address,
             status.SubnetMask,
+            _options.LanInterface,
             status.InterfaceUp,
             status.IpForwardingEnabled);
     }
@@ -80,10 +95,17 @@ public sealed class GatewayServer
     private async Task EnsureIptablesRuleAsync(IReadOnlyList<string> appendArguments, CancellationToken cancellationToken)
     {
         var checkArguments = appendArguments.ToArray();
-        checkArguments[Array.IndexOf(checkArguments, "-A")] = "-C";
+        
+        // '-A' o'rniga '-C' (check) qo'yamiz
+        int idx = Array.IndexOf(checkArguments, "-A");
+        if (idx != -1)
+        {
+            checkArguments[idx] = "-C";
+        }
+
         var checkResult = await RunCommandAsync("iptables", checkArguments, cancellationToken, throwOnError: false);
         if (checkResult == 0)
-            return;
+            return; // Qoida allaqachon mavjud
 
         await RunCommandAsync("iptables", appendArguments, cancellationToken);
     }
@@ -107,6 +129,7 @@ public sealed class GatewayServer
 
         process.Start();
         await process.WaitForExitAsync(cancellationToken);
+
         if (process.ExitCode != 0 && throwOnError)
         {
             var error = await process.StandardError.ReadToEndAsync(cancellationToken);
@@ -116,15 +139,33 @@ public sealed class GatewayServer
         return process.ExitCode;
     }
 
+    // IP va Subnet orqali Tarmoq manzilini (Network Address) hisoblash (masalan: 192.168.10.0)
+    private static IPAddress GetNetworkAddress(string ipAddress, string subnetMask)
+    {
+        byte[] ipBytes = IPAddress.Parse(ipAddress).GetAddressBytes();
+        byte[] maskBytes = IPAddress.Parse(subnetMask).GetAddressBytes();
+        byte[] networkBytes = new byte[ipBytes.Length];
+
+        for (int i = 0; i < ipBytes.Length; i++)
+        {
+            networkBytes[i] = (byte)(ipBytes[i] & maskBytes[i]);
+        }
+
+        return new IPAddress(networkBytes);
+    }
+
+    // Subnet Mask ni CIDR prefiksiga o'tkazish (masalan: 255.255.255.0 -> 24)
     private static int ToPrefixLength(string subnetMask)
     {
-        var bytes = IPAddress.Parse(subnetMask).GetAddressBytes();
-        var bits = string.Join(string.Empty, bytes.Select(value => Convert.ToString(value, 2).PadLeft(8, '0')));
-        var prefixLength = bits.IndexOf('0');
-        if (prefixLength >= 0 && bits[prefixLength..].Contains('1'))
-            throw new InvalidOperationException($"Invalid non-contiguous subnet mask: {subnetMask}");
+        byte[] bytes = IPAddress.Parse(subnetMask).GetAddressBytes();
+        int prefixLength = 0;
 
-        return prefixLength < 0 ? 32 : prefixLength;
+        foreach (byte b in bytes)
+        {
+            prefixLength += BitOperations.PopCount(b);
+        }
+
+        return prefixLength;
     }
 }
 
@@ -132,10 +173,10 @@ public sealed class GatewayOptions
 {
     public string Address { get; set; } = "192.168.10.1";
     public string SubnetMask { get; set; } = "255.255.255.0";
-    public bool EnableIpForwarding { get; set; }
-    public bool ConfigureLinuxNetworking { get; set; }
-    public string WanInterface { get; set; } = string.Empty;
-    public string LanInterface { get; set; } = string.Empty;
+    public bool EnableIpForwarding { get; set; } = true;
+    public bool ConfigureLinuxNetworking { get; set; } = true;
+    public string WanInterface { get; set; } = "eth0";
+    public string LanInterface { get; set; } = "eth1";
 }
 
 public sealed record GatewayStatus(
