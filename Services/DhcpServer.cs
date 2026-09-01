@@ -14,8 +14,8 @@ public class DhcpServer
     private readonly IPAddress _gateway;
     private readonly IPAddress _dns;
 
-    private readonly uint _poolStart = ToUInt32(IPAddress.Parse("192.168.10.100"));
-    private readonly uint _poolEnd = ToUInt32(IPAddress.Parse("192.168.10.200"));
+    private readonly uint _poolStart;
+    private readonly uint _poolEnd;
 
     private readonly Dictionary<string, IPAddress> _leases = new();
 
@@ -24,6 +24,8 @@ public class DhcpServer
         _logger = logger;
         _serverIp = IPAddress.Parse(gateway.Options.Address);
         _subnetMask = IPAddress.Parse(gateway.Options.SubnetMask);
+        _poolStart = ToUInt32(IPAddress.Parse(gateway.Options.PoolStart));
+        _poolEnd = ToUInt32(IPAddress.Parse(gateway.Options.PoolEnd));
         _gateway = _serverIp;
         _dns = _serverIp;
     }

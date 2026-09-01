@@ -10,12 +10,14 @@ public class DnsServer
 {
     private readonly ILogger<DnsServer> _logger;
     private UdpClient? _udp;
+    private readonly string _gateway;
 
     private readonly Dictionary<string, IPAddress> _records = new(StringComparer.OrdinalIgnoreCase);
 
     public DnsServer(IConfiguration configuration, ILogger<DnsServer> logger)
     {
         _logger = logger;
+        _gateway = configuration["Gateway:Address"];
 
         foreach (var record in configuration.GetSection("Dns:Records").GetChildren())
         {
@@ -37,11 +39,10 @@ public class DnsServer
             _udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
             _udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, false);
             
-            // Kali Linux eth1 IP manzili (192.168.10.1) yoki IPAddress.Any
-            var gatewayAddress = IPAddress.Parse("192.168.10.1");
+            var gatewayAddress = IPAddress.Parse(_gateway);
             _udp.Client.Bind(new IPEndPoint(gatewayAddress, 53));
 
-            _logger.LogInformation("DNS Server started on UDP 192.168.10.1:53");
+            _logger.LogInformation("DNS Server started on UDP "+_gateway+":53");
         }
         catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AccessDenied)
         {

@@ -171,12 +171,14 @@ public sealed class GatewayServer
 
 public sealed class GatewayOptions
 {
-    public string Address { get; set; } = "192.168.10.1";
-    public string SubnetMask { get; set; } = "255.255.255.0";
-    public bool EnableIpForwarding { get; set; } = true;
-    public bool ConfigureLinuxNetworking { get; set; } = true;
-    public string WanInterface { get; set; } = "eth0";
-    public string LanInterface { get; set; } = "eth1";
+    public string Address { get; set; }
+    public string SubnetMask { get; set; }
+    public string PoolStart { get; set; }
+    public string PoolEnd { get; set; }
+    public bool EnableIpForwarding { get; set; } 
+    public bool ConfigureLinuxNetworking { get; set; }
+    public string WanInterface { get; set; }
+    public string LanInterface { get; set; }
 }
 
 public sealed record GatewayStatus(
