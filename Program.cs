@@ -12,6 +12,7 @@ builder.Services.AddSingleton<DnsServer>();
 builder.Services.AddSingleton<DhcpServer>();
 builder.Services.AddSingleton<GatewayServer>();
 builder.Services.AddSingleton<ReverseProxyServer>();
+builder.Services.AddSingleton<PcapLoggerService>();
 builder.Services.AddHostedService<NetworkHostedService>();
 
 var app = builder.Build();
