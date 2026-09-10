@@ -3,6 +3,7 @@
     bool isRunning = ViewBag.IsRunning;
     string? currentFilePath = ViewBag.CurrentFilePath;
     string? lastError = ViewBag.LastError;
+    string? selectedFileName = ViewBag.SelectedFileName;
 }
 
 <div class="container py-4">
@@ -46,4 +47,169 @@
             </div>
         </div>
     </div>
+
+    <div class="card mt-4">
+        <div class="card-body">
+            <h5 class="card-title">Pcapng fayllari</h5>
+            @if (!((IEnumerable<string>)ViewBag.CaptureFiles).Any())
+            {
+                <p class="text-muted mb-0">Hali pcapng fayl mavjud emas.</p>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle">
+                        <thead>
+                            <tr>
+                                <th>File</th>
+                                <th class="text-end">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (string fileName in (IEnumerable<string>)ViewBag.CaptureFiles)
+                        {
+                            <tr>
+                                <td>@fileName</td>
+                                <td class="text-end">
+                                    <a class="btn btn-sm btn-primary" asp-action="OpenPcapLogger" asp-route-fileName="@fileName">
+                                        Open
+                                    </a>
+                                </td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(selectedFileName))
+    {
+        var packets = (IEnumerable<NetworkServer.Services.PcapPacketRow>)ViewBag.Packets;
+        <div class="card mt-4">
+            <div class="card-body">
+                <h5 class="card-title">@selectedFileName</h5>
+                <div class="table-responsive">
+                    <table class="table table-sm table-striped">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Time</th>
+                                <th>Protocol</th>
+                                <th>Source</th>
+                                <th>Destination</th>
+                                <th>Length</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        @foreach (var packet in packets)
+                        {
+                                <tr class="packet-row"
+                                    tabindex="0"
+                                    role="button"
+                                    data-packet-number="@packet.Number"
+                                    data-packet-time="@packet.Timestamp.ToString("yyyy-MM-dd HH:mm:ss.fff")"
+                                    data-packet-protocol="@packet.Protocol"
+                                    data-packet-source="@packet.SourceAddress:@packet.SourcePort"
+                                    data-packet-destination="@packet.DestinationAddress:@packet.DestinationPort"
+                                    data-packet-length="@packet.Length B"
+                                    data-packet-details="@packet.Details"
+                                    data-packet-payload="@packet.PayloadHex"
+                                    data-packet-raw="@packet.RawDataHex"
+                                    onclick="showPacketDetails(this)"
+                                    onkeydown="showPacketDetailsOnKey(event, this)">
+                                <td>@packet.Number</td>
+                                <td>@packet.Timestamp.ToString("yyyy-MM-dd HH:mm:ss.fff")</td>
+                                <td>@packet.Protocol</td>
+                                <td>@packet.SourceAddress:@packet.SourcePort</td>
+                                <td>@packet.DestinationAddress:@packet.DestinationPort</td>
+                                <td>@packet.Length B</td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+                @if (!packets.Any())
+                {
+                    <p class="text-muted mb-0">Faylda paketlar topilmadi.</p>
+                }
+            </div>
+        </div>
+
+            <div id="packet-details" class="card mt-3 d-none" aria-live="polite">
+                <div class="card-body">
+                    <h5 class="card-title">Selected packet details</h5>
+                    <dl class="row mb-0">
+                        <dt class="col-sm-3">Packet number</dt>
+                        <dd id="detail-number" class="col-sm-9"></dd>
+                        <dt class="col-sm-3">Time</dt>
+                        <dd id="detail-time" class="col-sm-9"></dd>
+                        <dt class="col-sm-3">Protocol</dt>
+                        <dd id="detail-protocol" class="col-sm-9"></dd>
+                        <dt class="col-sm-3">Source</dt>
+                        <dd id="detail-source" class="col-sm-9"></dd>
+                        <dt class="col-sm-3">Destination</dt>
+                        <dd id="detail-destination" class="col-sm-9"></dd>
+                        <dt class="col-sm-3">Length</dt>
+                        <dd id="detail-length" class="col-sm-9"></dd>
+                    </dl>
+                    <hr />
+                    <h6>Protocol details</h6>
+                    <pre id="detail-protocol-tree" class="packet-dump"></pre>
+                    <h6>Payload (hex)</h6>
+                    <pre id="detail-payload" class="packet-dump"></pre>
+                    <h6>Raw frame (hex)</h6>
+                    <pre id="detail-raw" class="packet-dump"></pre>
+                </div>
+            </div>
+    }
 </div>
+
+        <style>
+            .packet-row {
+                cursor: pointer;
+            }
+
+            .packet-row:focus-visible {
+                outline: 2px solid var(--bs-primary);
+                outline-offset: -2px;
+            }
+
+            .packet-dump {
+                max-height: 320px;
+                overflow: auto;
+                padding: 1rem;
+                color: var(--bs-body-color);
+                background: var(--bs-tertiary-bg);
+                white-space: pre-wrap;
+                overflow-wrap: anywhere;
+            }
+        </style>
+
+        <script>
+            function showPacketDetails(row) {
+                document.querySelectorAll(".packet-row.table-primary").forEach(function (selectedRow) {
+                    selectedRow.classList.remove("table-primary");
+                });
+
+                row.classList.add("table-primary");
+                document.getElementById("detail-number").textContent = row.dataset.packetNumber;
+                document.getElementById("detail-time").textContent = row.dataset.packetTime;
+                document.getElementById("detail-protocol").textContent = row.dataset.packetProtocol;
+                document.getElementById("detail-source").textContent = row.dataset.packetSource;
+                document.getElementById("detail-destination").textContent = row.dataset.packetDestination;
+                document.getElementById("detail-length").textContent = row.dataset.packetLength;
+                document.getElementById("detail-protocol-tree").textContent = row.dataset.packetDetails;
+                document.getElementById("detail-payload").textContent = row.dataset.packetPayload;
+                document.getElementById("detail-raw").textContent = row.dataset.packetRaw;
+                document.getElementById("packet-details").classList.remove("d-none");
+            }
+
+            function showPacketDetailsOnKey(event, row) {
+                if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    showPacketDetails(row);
+                }
+            }
+        </script>

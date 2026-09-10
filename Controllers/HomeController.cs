@@ -33,10 +33,24 @@ public class HomeController : Controller
     [HttpGet]
     public IActionResult PcapLogger()
     {
-        ViewBag.IsRunning = _pcapLogger.IsRunning;
-        ViewBag.CurrentFilePath = _pcapLogger.CurrentFilePath;
-        ViewBag.LastError = _pcapLogger.LastError;
-        return View();
+        return PcapLoggerView();
+    }
+
+    [HttpGet]
+    public IActionResult OpenPcapLogger(string fileName)
+    {
+        var view = PcapLoggerView();
+        try
+        {
+            ViewBag.SelectedFileName = fileName;
+            ViewBag.Packets = _pcapLogger.ReadCapture(fileName);
+        }
+        catch (Exception ex)
+        {
+            ViewBag.LastError = ex.Message;
+        }
+
+        return view;
     }
 
     [HttpPost]
@@ -53,5 +67,16 @@ public class HomeController : Controller
     {
         _pcapLogger.StopCapture();
         return RedirectToAction(nameof(PcapLogger));
+    }
+
+    private IActionResult PcapLoggerView()
+    {
+        ViewBag.IsRunning = _pcapLogger.IsRunning;
+        ViewBag.CurrentFilePath = _pcapLogger.CurrentFilePath;
+        ViewBag.LastError = _pcapLogger.LastError;
+        ViewBag.CaptureFiles = _pcapLogger.GetCaptureFiles();
+        ViewBag.SelectedFileName = null;
+        ViewBag.Packets = Array.Empty<PcapPacketRow>();
+        return View("PcapLogger");
     }
 }

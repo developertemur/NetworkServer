@@ -1,6 +1,7 @@
 using System.IO;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using PacketDotNet;
 using SharpPcap;
 using SharpPcap.LibPcap;
 
@@ -11,6 +12,7 @@ public sealed class PcapLoggerService : BackgroundService
     private readonly ILogger<PcapLoggerService> _logger;
     private readonly GatewayOptions _options;
     private readonly object _captureLock = new();
+    private readonly string _captureDirectory;
     
     private ILiveDevice? _device;
     private PcapNgWriter? _fileWriter;
@@ -23,11 +25,76 @@ public sealed class PcapLoggerService : BackgroundService
         _options = gateway.Options;
 
         // Pcapng fayllarni saqlash uchun katalog va fayl nomini belgilash
-        string dumpDir = Path.Combine(Directory.GetCurrentDirectory(), "captures");
-        Directory.CreateDirectory(dumpDir);
+        _captureDirectory = Path.Combine(Directory.GetCurrentDirectory(), "captures");
+        Directory.CreateDirectory(_captureDirectory);
 
         string fileName = $"traffic_{DateTime.Now:yyyyMMdd_HHmmss}.pcapng";
-        _pcapNgFilePath = Path.Combine(dumpDir, fileName);
+        _pcapNgFilePath = Path.Combine(_captureDirectory, fileName);
+    }
+
+    public IReadOnlyList<string> GetCaptureFiles()
+    {
+        return Directory
+            .EnumerateFiles(_captureDirectory, "*.pcapng")
+            .Select(Path.GetFileName)
+            .Where(fileName => fileName != null)
+            .Cast<string>()
+            .OrderByDescending(fileName => fileName)
+            .ToList();
+    }
+
+    public IReadOnlyList<PcapPacketRow> ReadCapture(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName) || fileName != Path.GetFileName(fileName))
+            throw new ArgumentException("Pcapng fayl nomi noto'g'ri.", nameof(fileName));
+
+        string filePath = Path.Combine(_captureDirectory, fileName);
+        if (!File.Exists(filePath))
+            throw new FileNotFoundException("Pcapng fayl topilmadi.", fileName);
+
+        var packets = new List<PcapPacketRow>();
+        using var reader = new CaptureFileReaderDevice(filePath);
+        reader.Open();
+
+        while (reader.GetNextPacket(out PacketCapture capture) == GetPacketStatus.PacketRead)
+        {
+            RawCapture rawPacket = capture.GetPacket();
+            var packet = Packet.ParsePacket(rawPacket.LinkLayerType, rawPacket.Data);
+            var ipPacket = packet.Extract<IPPacket>();
+            var tcpPacket = packet.Extract<TcpPacket>();
+            string tcpFlags = tcpPacket?.Flags.ToString() ?? "-";
+            string payloadHex = tcpPacket?.PayloadData is { Length: > 0 } payload
+                ? Convert.ToHexString(payload)
+                : "-";
+            string details = $"Frame: {rawPacket.LinkLayerType}\n" +
+                $"Frame length: {rawPacket.Data.Length} bytes\n" +
+                $"IP version: {ipPacket?.Version.ToString() ?? "-"}\n" +
+                $"IP header length: {ipPacket?.HeaderLength.ToString() ?? "-"} bytes\n" +
+                $"IP total length: {ipPacket?.TotalLength.ToString() ?? "-"} bytes\n" +
+                $"TTL / Hop limit: {ipPacket?.TimeToLive.ToString() ?? ipPacket?.HopLimit.ToString() ?? "-"}\n" +
+                $"TCP flags: {tcpFlags}\n" +
+                $"TCP sequence: {tcpPacket?.SequenceNumber.ToString() ?? "-"}\n" +
+                $"TCP acknowledgment: {tcpPacket?.AcknowledgmentNumber.ToString() ?? "-"}\n" +
+                $"TCP window: {tcpPacket?.WindowSize.ToString() ?? "-"}\n" +
+                $"TCP checksum: {tcpPacket?.Checksum.ToString() ?? "-"}\n" +
+                $"Payload length: {tcpPacket?.PayloadData.Length.ToString() ?? "0"} bytes";
+
+            packets.Add(new PcapPacketRow(
+                packets.Count + 1,
+                rawPacket.Timeval.Date.ToLocalTime(),
+                tcpPacket != null ? "TCP" : ipPacket?.Protocol.ToString() ?? "Unknown",
+                ipPacket?.SourceAddress.ToString() ?? "-",
+                tcpPacket?.SourcePort.ToString() ?? "-",
+                ipPacket?.DestinationAddress.ToString() ?? "-",
+                tcpPacket?.DestinationPort.ToString() ?? "-",
+                rawPacket.Data.Length,
+                details,
+                Convert.ToHexString(rawPacket.Data),
+                payloadHex));
+        }
+
+        reader.Close();
+        return packets;
     }
 
     public bool IsRunning
@@ -162,10 +229,9 @@ public sealed class PcapLoggerService : BackgroundService
             _logger.LogInformation("Pcapng fayli yopildi: {FilePath}", _pcapNgFilePath);
             _device = null;
             _fileWriter = null;
-            string dumpDir = Path.Combine(Directory.GetCurrentDirectory(), "captures");
-            Directory.CreateDirectory(dumpDir);
+            Directory.CreateDirectory(_captureDirectory);
             string fileName = $"traffic_{DateTime.Now:yyyyMMdd_HHmmss}.pcapng";
-            _pcapNgFilePath = Path.Combine(dumpDir, fileName);
+            _pcapNgFilePath = Path.Combine(_captureDirectory, fileName);
         }
         catch (Exception ex)
         {
@@ -179,6 +245,19 @@ public sealed class PcapLoggerService : BackgroundService
         await base.StopAsync(cancellationToken);
     }
 }
+
+public sealed record PcapPacketRow(
+    int Number,
+    DateTime Timestamp,
+    string Protocol,
+    string SourceAddress,
+    string SourcePort,
+    string DestinationAddress,
+    string DestinationPort,
+    int Length,
+    string Details,
+    string RawDataHex,
+    string PayloadHex);
 
 sealed class PcapNgWriter : IDisposable
 {
