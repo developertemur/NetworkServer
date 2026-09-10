@@ -18,6 +18,40 @@ public sealed class PcapLoggerService : BackgroundService
     private PcapNgWriter? _fileWriter;
     private string? _pcapNgFilePath;
     private string? _lastError;
+    
+    public static string GetTcpFlagMeaning(int flags)
+    {
+        var result = new List<string>();
+
+        if ((flags & 0x01) != 0)
+            result.Add("FIN - Ulanishni tugatish");
+
+        if ((flags & 0x02) != 0)
+            result.Add("SYN - TCP ulanishini boshlash");
+
+        if ((flags & 0x04) != 0)
+            result.Add("RST - Ulanishni majburiy qayta tiklash/bekor qilish");
+
+        if ((flags & 0x08) != 0)
+            result.Add("PSH - Ma'lumotni darhol yuqori qatlamga uzatish");
+
+        if ((flags & 0x10) != 0)
+            result.Add("ACK - Tasdiqlash (Acknowledgment)");
+
+        if ((flags & 0x20) != 0)
+            result.Add("URG - Shoshilinch ma'lumot mavjud");
+
+        if ((flags & 0x40) != 0)
+            result.Add("ECE - ECN congestion bildirgichi");
+
+        if ((flags & 0x80) != 0)
+            result.Add("CWR - Congestion Window Reduced");
+
+        if (result.Count == 0)
+            return "Unknown / NULL flags";
+
+        return string.Join(Environment.NewLine, result);
+    }
 
     public PcapLoggerService(ILogger<PcapLoggerService> logger, GatewayServer gateway)
     {
@@ -72,7 +106,7 @@ public sealed class PcapLoggerService : BackgroundService
                 $"IP header length: {ipPacket?.HeaderLength.ToString() ?? "-"} bytes\n" +
                 $"IP total length: {ipPacket?.TotalLength.ToString() ?? "-"} bytes\n" +
                 $"TTL / Hop limit: {ipPacket?.TimeToLive.ToString() ?? ipPacket?.HopLimit.ToString() ?? "-"}\n" +
-                $"TCP flags: {tcpFlags}\n" +
+                $"TCP flags: {tcpFlags} {GetTcpFlagMeaning(int.Parse(tcpFlags))}\n" +
                 $"TCP sequence: {tcpPacket?.SequenceNumber.ToString() ?? "-"}\n" +
                 $"TCP acknowledgment: {tcpPacket?.AcknowledgmentNumber.ToString() ?? "-"}\n" +
                 $"TCP window: {tcpPacket?.WindowSize.ToString() ?? "-"}\n" +
@@ -88,6 +122,7 @@ public sealed class PcapLoggerService : BackgroundService
                 ipPacket?.DestinationAddress.ToString() ?? "-",
                 tcpPacket?.DestinationPort.ToString() ?? "-",
                 rawPacket.Data.Length,
+                rawPacket.Data.Length > 0 ? tcpPacket?.Flags ?? 0 : 0,
                 details,
                 Convert.ToHexString(rawPacket.Data),
                 payloadHex));
@@ -255,6 +290,7 @@ public sealed record PcapPacketRow(
     string DestinationAddress,
     string DestinationPort,
     int Length,
+    int Flags,
     string Details,
     string RawDataHex,
     string PayloadHex);

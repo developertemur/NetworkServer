@@ -4,6 +4,39 @@
     string? currentFilePath = ViewBag.CurrentFilePath;
     string? lastError = ViewBag.LastError;
     string? selectedFileName = ViewBag.SelectedFileName;
+    string GetTcpFlagMeaning(int flags)
+    {
+        var result = new List<string>();
+
+        if ((flags & 0x01) != 0)
+            result.Add("FIN - Ulanishni tugatish");
+
+        if ((flags & 0x02) != 0)
+            result.Add("SYN - TCP ulanishini boshlash");
+
+        if ((flags & 0x04) != 0)
+            result.Add("RST - Ulanishni majburiy qayta tiklash/bekor qilish");
+
+        if ((flags & 0x08) != 0)
+            result.Add("PSH - Ma'lumotni darhol yuqori qatlamga uzatish");
+
+        if ((flags & 0x10) != 0)
+            result.Add("ACK - Tasdiqlash (Acknowledgment)");
+
+        if ((flags & 0x20) != 0)
+            result.Add("URG - Shoshilinch ma'lumot mavjud");
+
+        if ((flags & 0x40) != 0)
+            result.Add("ECE - ECN congestion bildirgichi");
+
+        if ((flags & 0x80) != 0)
+            result.Add("CWR - Congestion Window Reduced");
+
+        if (result.Count == 0)
+            return "Unknown / NULL flags";
+
+        return string.Join(Environment.NewLine, result);
+    }
 }
 
 <div class="container py-4">
@@ -100,6 +133,7 @@
                                 <th>Source</th>
                                 <th>Destination</th>
                                 <th>Length</th>
+                                <th>Info</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -125,6 +159,7 @@
                                 <td>@packet.SourceAddress:@packet.SourcePort</td>
                                 <td>@packet.DestinationAddress:@packet.DestinationPort</td>
                                 <td>@packet.Length B</td>
+                                <td>@GetTcpFlagMeaning(packet.Flags)</td>
                             </tr>
                         }
                         </tbody>
@@ -157,10 +192,12 @@
                     <hr />
                     <h6>Protocol details</h6>
                     <pre id="detail-protocol-tree" class="packet-dump"></pre>
-                    <h6>Payload (hex)</h6>
-                    <pre id="detail-payload" class="packet-dump"></pre>
                     <h6>Raw frame (hex)</h6>
                     <pre id="detail-raw" class="packet-dump"></pre>
+                    <h6>Payload (hex)</h6>
+                    <pre id="detail-payload" class="packet-dump"></pre>
+                    <h6>Payload (String)</h6>
+                    <pre id="detail-payload-str" class="packet-dump"></pre>
                 </div>
             </div>
     }
@@ -188,6 +225,13 @@
         </style>
 
         <script>
+            function hexToText(hex) {
+                const bytes = new Uint8Array(
+                    hex.match(/.{1,2}/g).map(byte => parseInt(byte, 16))
+                );
+
+                return new TextDecoder("utf-8").decode(bytes);
+            }
             function showPacketDetails(row) {
                 document.querySelectorAll(".packet-row.table-primary").forEach(function (selectedRow) {
                     selectedRow.classList.remove("table-primary");
@@ -201,8 +245,9 @@
                 document.getElementById("detail-destination").textContent = row.dataset.packetDestination;
                 document.getElementById("detail-length").textContent = row.dataset.packetLength;
                 document.getElementById("detail-protocol-tree").textContent = row.dataset.packetDetails;
-                document.getElementById("detail-payload").textContent = row.dataset.packetPayload;
                 document.getElementById("detail-raw").textContent = row.dataset.packetRaw;
+                document.getElementById("detail-payload").textContent = row.dataset.packetPayload;
+                document.getElementById("detail-payload-str").textContent = hexToText(row.dataset.packetPayload);
                 document.getElementById("packet-details").classList.remove("d-none");
             }
 
