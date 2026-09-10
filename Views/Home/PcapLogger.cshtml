@@ -1,0 +1,49 @@
+@{
+    ViewData["Title"] = "Pcap Logger";
+    bool isRunning = ViewBag.IsRunning;
+    string? currentFilePath = ViewBag.CurrentFilePath;
+    string? lastError = ViewBag.LastError;
+}
+
+<div class="container py-4">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <div>
+            <h1>Pcap Logger</h1>
+            <p class="text-muted mb-0">HTTP va HTTPS trafiklarini pcapng formatida yozish</p>
+        </div>
+        <span class="badge @(isRunning ? "bg-success" : "bg-secondary") fs-6">
+            @(isRunning ? "Running" : "Stopped")
+        </span>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(lastError))
+    {
+        <div class="alert alert-danger" role="alert">@lastError</div>
+    }
+
+    <div class="card">
+        <div class="card-body">
+            <h5 class="card-title">Capture boshqaruvi</h5>
+            <p class="card-text">Filter: <code>tcp port 80 or tcp port 443</code></p>
+            <p class="card-text">
+                Fayl:
+                <code>@(currentFilePath ?? "Hali fayl yaratilmagan")</code>
+            </p>
+
+            <div class="d-flex gap-2">
+                <form asp-action="StartPcapLogger" method="post">
+                    @Html.AntiForgeryToken()
+                    <button type="submit" class="btn btn-success" disabled="@isRunning">
+                        Start capture
+                    </button>
+                </form>
+                <form asp-action="StopPcapLogger" method="post">
+                    @Html.AntiForgeryToken()
+                    <button type="submit" class="btn btn-danger" disabled="@(!isRunning)">
+                        Stop capture
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>

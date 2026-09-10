@@ -41,8 +41,8 @@ public sealed class NetworkHostedService : IHostedService
         _gatewayServer.LogStartup();
 
         // 2. Wireshark uchun PCAP monitoring xizmati ishga tushiriladi
-        _logger.LogInformation("[2/4] PCAP Traffic Capture xizmati ishga tushirilmoqda...");
-        await _pcapLoggerService.StartAsync(_cts.Token);
+        //_logger.LogInformation("[2/4] PCAP Traffic Capture xizmati ishga tushirilmoqda...");
+        //await _pcapLoggerService.StartAsync(_cts.Token);
 
         // 3. DNS Proxy xizmati fonda ishga tushiriladi
         _logger.LogInformation("[3/4] DNS Proxy xizmati ishga tushirilmoqda...");
