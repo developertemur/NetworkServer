@@ -2,18 +2,21 @@
   "Gateway": {
     "Address": "192.168.10.1",
     "SubnetMask": "255.255.255.0",
-    "PoolStart": "192.168.10.10",
-    "PoolEnd":"192.168.10.250",
-    "EnableIpForwarding": false,
+    "PoolStart": "192.168.10.15",
+    "PoolEnd": "192.168.10.250",
+    "EnableIpForwarding": true,
+    "EnableNat": false,
     "ConfigureLinuxNetworking": false,
     "WanInterface": "eth0",
     "LanInterface": "eth1"
   },
   "Dns": {
+    "UpstreamDns": "8.8.8.8",
     "Records": {
       "example.local": "192.168.10.1",
       "www.example.local": "192.168.10.1",
-      "api.example.local": "192.168.10.1"
+      "api.example.local": "192.168.10.1",
+      "test.example.local": "192.168.10.77"
     }
   },
   "ReverseProxy": {
@@ -22,7 +25,9 @@
         "ClusterId": "site-one-cluster",
         "Order": -10,
         "Match": {
-          "Hosts": [ "example.local" ],
+          "Hosts": [
+            "example.local"
+          ],
           "Path": "/{**catch-all}"
         }
       },
@@ -30,7 +35,9 @@
         "ClusterId": "site-two-cluster",
         "Order": -10,
         "Match": {
-          "Hosts": [ "www.example.local" ],
+          "Hosts": [
+            "www.example.local"
+          ],
           "Path": "/{**catch-all}"
         }
       },
@@ -38,7 +45,9 @@
         "ClusterId": "site-three-cluster",
         "Order": -10,
         "Match": {
-          "Hosts": [ "api.example.local" ],
+          "Hosts": [
+            "api.example.local"
+          ],
           "Path": "/{**catch-all}"
         }
       }
@@ -46,17 +55,23 @@
     "Clusters": {
       "site-one-cluster": {
         "Destinations": {
-          "server": { "Address": "http://192.168.10.10:5000/" }
+          "server": {
+            "Address": "http://192.168.10.10:5000/"
+          }
         }
       },
       "site-two-cluster": {
         "Destinations": {
-          "server": { "Address": "http://192.168.10.20:5000/" }
+          "server": {
+            "Address": "http://192.168.10.20:5000/"
+          }
         }
       },
       "site-three-cluster": {
         "Destinations": {
-          "server": { "Address": "http://192.168.10.30:5000/" }
+          "server": {
+            "Address": "http://192.168.10.30:5000/"
+          }
         }
       }
     }

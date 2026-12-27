@@ -1,0 +1,78 @@
+@{
+    ViewData["Title"] = "Gateway va DHCP";
+    var config = (System.Text.Json.Nodes.JsonObject)ViewBag.Config;
+    var gateway = config["Gateway"]?.AsObject() ?? new System.Text.Json.Nodes.JsonObject();
+}
+
+<div class="container py-4">
+    <h1>Gateway va DHCP</h1>
+
+    @if (TempData["Success"] is string success)
+    {
+        <div class="alert alert-success">@success</div>
+    }
+    @if (TempData["Error"] is string error)
+    {
+        <div class="alert alert-danger">@error</div>
+    }
+
+    <div class="card">
+        <div class="card-header">Gateway va DHCP sozlamalari</div>
+        <div class="card-body">
+            <form asp-action="SaveGateway" method="post">
+                <div asp-antiforgery="true"></div>
+                <input type="hidden" name="EnableIpForwarding" value="@gateway["EnableIpForwarding"]" />
+                <input type="hidden" name="EnableNat" value="@gateway["EnableNat"]" />
+                <input type="hidden" name="ConfigureLinuxNetworking" value="@gateway["ConfigureLinuxNetworking"]" />
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <label class="form-label">Gateway IP</label>
+                        <input class="form-control" name="Address" value="@gateway["Address"]" />
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">Subnet mask</label>
+                        <input class="form-control" name="SubnetMask" value="@gateway["SubnetMask"]" />
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">LAN interfeys</label>
+                        <input class="form-control" list="networkInterfaces" name="LanInterface" value="@gateway["LanInterface"]" />
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">WAN interfeys</label>
+                        <input class="form-control" list="networkInterfaces" name="WanInterface" value="@gateway["WanInterface"]" />
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">DHCP pool boshlanishi</label>
+                        <input class="form-control" name="PoolStart" value="@gateway["PoolStart"]" />
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">DHCP pool tugashi</label>
+                        <input class="form-control" name="PoolEnd" value="@gateway["PoolEnd"]" />
+                    </div>
+                    <datalist id="networkInterfaces">
+                        @foreach (var interfaceName in ViewBag.NetworkInterfaces)
+                        {
+                            <option value="@interfaceName"></option>
+                        }
+                    </datalist>
+                </div>
+                <button class="btn btn-primary mt-3" type="submit">Saqlash</button>
+            </form>
+        </div>
+    </div>
+
+    <div class="card mt-4">
+        <div class="card-header">DHCP lease'lar</div>
+        <div class="card-body">
+            <table class="table table-sm">
+                <thead><tr><th>MAC</th><th>IP</th></tr></thead>
+                <tbody>
+                @foreach (var lease in ViewBag.DhcpLeases)
+                {
+                    <tr><td>@lease.Key</td><td>@lease.Value</td></tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>

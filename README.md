@@ -21,12 +21,20 @@ Use an isolated test network/VLAN when testing DHCP. Do not run a second DHCP se
 
 ## Network defaults
 
+The web dashboard reads and writes all application settings in `config.json`.
+Gateway, DHCP, DNS, NAT, interface and reverse-proxy settings can be changed
+from the dashboard. Reverse proxy changes take effect after restarting the
+application.
+
+The dashboard also streams application logs in real time through the
+`/Home/LogStream` server-sent events endpoint.
+
 Server: 192.168.10.1/24
 DHCP pool: 192.168.10.100 - 192.168.10.200
 Gateway: 192.168.10.1
 DNS: 192.168.10.1
 
-DNS A records are configured in `appsettings.json` under `Dns:Records`:
+DNS A records are configured in `config.json` under `Dns:Records`:
 
 ```json
 "Dns": {
@@ -52,7 +60,7 @@ header selects the correct backend.
 
 ## Gateway
 
-Gateway settings are configured in `appsettings.json` under `Gateway`. The
+Gateway settings are configured in `config.json` under `Gateway`. The
 `GatewayServer` validates the address and subnet, logs network status at
 startup, and exposes the status on the MVC dashboard. DHCP uses these same
 settings when it advertises the default gateway and DNS server.

@@ -1,0 +1,29 @@
+@{
+    ViewData["Title"] = "Reverse proxy";
+    var config = (System.Text.Json.Nodes.JsonObject)ViewBag.Config;
+    var reverseProxy = config["ReverseProxy"]?.AsObject();
+    var json = reverseProxy?.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }) ?? "{}";
+}
+
+<div class="container py-4">
+    <h1>Reverse proxy</h1>
+
+    @if (TempData["Success"] is string success)
+    {
+        <div class="alert alert-success">@success</div>
+    }
+    @if (TempData["Error"] is string error)
+    {
+        <div class="alert alert-danger">@error</div>
+    }
+
+    <div class="card">
+        <div class="card-body">
+            <form asp-action="SaveReverseProxy" method="post">
+                <div asp-antiforgery="true"></div>
+                <textarea class="form-control font-monospace" name="reverseProxyJson" rows="18">@json</textarea>
+                <button class="btn btn-primary mt-3" type="submit">Saqlash</button>
+            </form>
+        </div>
+    </div>
+</div>

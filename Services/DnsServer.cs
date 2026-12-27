@@ -11,13 +11,17 @@ public class DnsServer
     private readonly ILogger<DnsServer> _logger;
     private UdpClient? _udp;
     private readonly string _gateway;
+    private string _upstreamDns;
 
     private readonly Dictionary<string, IPAddress> _records = new(StringComparer.OrdinalIgnoreCase);
 
     public DnsServer(IConfiguration configuration, ILogger<DnsServer> logger)
     {
         _logger = logger;
-        _gateway = configuration["Gateway:Address"];
+        _gateway = configuration["Gateway:Address"]
+            ?? throw new InvalidOperationException("config.json: Gateway:Address is required.");
+        _upstreamDns = configuration["Dns:UpstreamDns"]
+            ?? throw new InvalidOperationException("config.json: Dns:UpstreamDns is required.");
 
         foreach (var record in configuration.GetSection("Dns:Records").GetChildren())
         {
@@ -115,7 +119,7 @@ public class DnsServer
             return BuildResponse(request, offset, ip);
         }
 
-        // 2. Agar lokal bazada bo'lmasa, Upstream DNS (8.8.8.8) ga so'rov yuborish
+        // 2. Agar lokal bazada bo'lmasa, config.json dagi upstream DNS ga so'rov yuborish
         var upstreamResponse = await ForwardToUpstreamAsync(request);
         if (upstreamResponse != null && upstreamResponse.Length > 0)
         {
@@ -131,7 +135,7 @@ public class DnsServer
         try
         {
             using var upstreamClient = new UdpClient();
-            var upstreamEndpoint = new IPEndPoint(IPAddress.Parse("8.8.8.8"), 53);
+            var upstreamEndpoint = new IPEndPoint(IPAddress.Parse(_upstreamDns), 53);
             
             await upstreamClient.SendAsync(request, request.Length, upstreamEndpoint);
 
@@ -193,6 +197,20 @@ public class DnsServer
     }
 
     public void AddRecord(string domain, IPAddress ip) => _records[domain] = ip;
+
+    public void ReplaceRecords(IReadOnlyDictionary<string, IPAddress> records)
+    {
+        _records.Clear();
+        foreach (var record in records)
+            _records[record.Key] = record.Value;
+    }
+
+    public void SetUpstreamDns(string upstreamDns)
+    {
+        if (!IPAddress.TryParse(upstreamDns, out var address) || address.AddressFamily != AddressFamily.InterNetwork)
+            throw new InvalidOperationException("Upstream DNS must be a valid IPv4 address.");
+        _upstreamDns = address.ToString();
+    }
 
     public IReadOnlyDictionary<string, IPAddress> GetRecords() => _records;
 }

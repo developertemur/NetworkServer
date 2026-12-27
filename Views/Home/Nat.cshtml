@@ -1,0 +1,61 @@
+@{
+    ViewData["Title"] = "NAT va IP forwarding";
+    var config = (System.Text.Json.Nodes.JsonObject)ViewBag.Config;
+    var gateway = config["Gateway"]?.AsObject() ?? new System.Text.Json.Nodes.JsonObject();
+}
+
+<div class="container py-4">
+    <h1>NAT va IP forwarding</h1>
+
+    @if (TempData["Success"] is string success)
+    {
+        <div class="alert alert-success">@success</div>
+    }
+    @if (TempData["Error"] is string error)
+    {
+        <div class="alert alert-danger">@error</div>
+    }
+
+    <p>
+        IP forwarding amaldagi holati:
+        <strong>@(ViewBag.Gateway.IpForwardingEnabled ? "yoqilgan" : "o'chirilgan")</strong>;
+        NAT amaldagi holati:
+        <strong>@(!ViewBag.Gateway.NatStatusAvailable ? "tekshirib bo'lmadi" : ViewBag.Gateway.NatEnabled ? "yoqilgan" : "o'chirilgan")</strong>.
+    </p>
+
+    <div class="card">
+        <div class="card-body">
+            <form asp-action="SaveGateway" method="post">
+                <div asp-antiforgery="true"></div>
+                <input type="hidden" name="applyNetworkSettings" value="true" />
+                <input type="hidden" name="Address" value="@gateway["Address"]" />
+                <input type="hidden" name="SubnetMask" value="@gateway["SubnetMask"]" />
+                <input type="hidden" name="PoolStart" value="@gateway["PoolStart"]" />
+                <input type="hidden" name="PoolEnd" value="@gateway["PoolEnd"]" />
+                <input type="hidden" name="WanInterface" value="@gateway["WanInterface"]" />
+                <input type="hidden" name="LanInterface" value="@gateway["LanInterface"]" />
+
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" name="EnableIpForwarding" value="true" checked="@(gateway["EnableIpForwarding"]?.GetValue<bool>() == true)" />
+                    <label class="form-check-label">IP forwarding</label>
+                    <input type="hidden" name="EnableIpForwarding" value="false" />
+                </div>
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" name="EnableNat" value="true" checked="@(gateway["EnableNat"]?.GetValue<bool>() == true)" />
+                    <label class="form-check-label">NAT / MASQUERADE</label>
+                    <input type="hidden" name="EnableNat" value="false" />
+                </div>
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" name="ConfigureLinuxNetworking" value="true" checked="@(gateway["ConfigureLinuxNetworking"]?.GetValue<bool>() == true)" />
+                    <label class="form-check-label">Linux interfeyslarini va iptables qoidasini sozlash</label>
+                    <input type="hidden" name="ConfigureLinuxNetworking" value="false" />
+                </div>
+                <p class="form-text mt-3">
+                    IP forwarding yoki NAT yoqilsa, Linux sozlamalari avtomatik qo'llanadi.
+                    O'chirilganda ham avvalgi NAT qoidasi olib tashlanadi. Ilova root huquqida ishlashi kerak.
+                </p>
+                <button class="btn btn-primary mt-3" type="submit">Saqlash va qo'llash</button>
+            </form>
+        </div>
+    </div>
+</div>

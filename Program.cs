@@ -1,6 +1,21 @@
 using NetworkServer.Services;
 
-var builder = WebApplication.CreateBuilder(args);
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    ApplicationName = typeof(Program).Assembly.FullName
+});
+
+builder.Configuration.Sources.Clear();
+builder.Configuration.AddJsonFile(
+    Path.Combine(builder.Environment.ContentRootPath, "config.json"),
+    optional: false,
+    reloadOnChange: true);
+builder.Configuration.AddCommandLine(args);
+
+var realtimeLogService = new RealtimeLogService();
+builder.Logging.AddProvider(realtimeLogService);
+builder.Services.AddSingleton(realtimeLogService);
 
 builder.Services.AddControllersWithViews();
 
@@ -13,6 +28,7 @@ builder.Services.AddSingleton<DhcpServer>();
 builder.Services.AddSingleton<GatewayServer>();
 builder.Services.AddSingleton<ReverseProxyServer>();
 builder.Services.AddSingleton<PcapLoggerService>();
+builder.Services.AddSingleton<ConfigurationService>();
 builder.Services.AddHostedService<NetworkHostedService>();
 
 var app = builder.Build();

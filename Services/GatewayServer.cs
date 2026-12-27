@@ -14,20 +14,48 @@ public sealed class GatewayServer
     public GatewayServer(IConfiguration configuration, ILogger<GatewayServer> logger)
     {
         _logger = logger;
-        _options = configuration.GetSection("Gateway").Get<GatewayOptions>() ?? new GatewayOptions();
+        _options = configuration.GetSection("Gateway").Get<GatewayOptions>()
+            ?? throw new InvalidOperationException("config.json: Gateway section is required.");
 
-        if (!IPAddress.TryParse(_options.Address, out _))
-            throw new InvalidOperationException($"Invalid gateway address: {_options.Address}");
+        if (string.IsNullOrWhiteSpace(_options.Address) || !IPAddress.TryParse(_options.Address, out _))
+            throw new InvalidOperationException("config.json: Gateway:Address must be a valid IPv4 address.");
 
-        if (!IPAddress.TryParse(_options.SubnetMask, out _))
-            throw new InvalidOperationException($"Invalid gateway subnet mask: {_options.SubnetMask}");
+        if (string.IsNullOrWhiteSpace(_options.SubnetMask) || !IPAddress.TryParse(_options.SubnetMask, out _))
+            throw new InvalidOperationException("config.json: Gateway:SubnetMask must be a valid IPv4 subnet mask.");
+
+        if (string.IsNullOrWhiteSpace(_options.PoolStart) || !IPAddress.TryParse(_options.PoolStart, out _))
+            throw new InvalidOperationException("config.json: Gateway:PoolStart must be a valid IPv4 address.");
+
+        if (string.IsNullOrWhiteSpace(_options.PoolEnd) || !IPAddress.TryParse(_options.PoolEnd, out _))
+            throw new InvalidOperationException("config.json: Gateway:PoolEnd must be a valid IPv4 address.");
+
+        if (string.IsNullOrWhiteSpace(_options.WanInterface) || string.IsNullOrWhiteSpace(_options.LanInterface))
+            throw new InvalidOperationException("config.json: Gateway:WanInterface and Gateway:LanInterface are required.");
     }
 
     public GatewayOptions Options => _options;
 
-    public async Task ConfigureAsync(CancellationToken cancellationToken = default)
+    public void UpdateOptions(GatewayOptions options)
     {
-        if (!_options.ConfigureLinuxNetworking)
+        if (!IPAddress.TryParse(options.Address, out _))
+            throw new InvalidOperationException($"Invalid gateway address: {options.Address}");
+        if (!IPAddress.TryParse(options.SubnetMask, out _))
+            throw new InvalidOperationException($"Invalid gateway subnet mask: {options.SubnetMask}");
+
+        _options.Address = options.Address;
+        _options.SubnetMask = options.SubnetMask;
+        _options.PoolStart = options.PoolStart;
+        _options.PoolEnd = options.PoolEnd;
+        _options.EnableIpForwarding = options.EnableIpForwarding;
+        _options.EnableNat = options.EnableNat;
+        _options.ConfigureLinuxNetworking = options.ConfigureLinuxNetworking;
+        _options.WanInterface = options.WanInterface;
+        _options.LanInterface = options.LanInterface;
+    }
+
+    public async Task ConfigureAsync(CancellationToken cancellationToken = default, bool force = false)
+    {
+        if (!force && !_options.ConfigureLinuxNetworking && !_options.EnableIpForwarding && !_options.EnableNat)
         {
             _logger.LogInformation("Linux gateway configuration is disabled.");
             return;
@@ -45,8 +73,13 @@ public sealed class GatewayServer
         if (Environment.UserName != "root")
             throw new InvalidOperationException("Linux gateway configuration requires root privileges.");
 
+        await RunCommandAsync(
+            "sysctl",
+            ["-w", _options.EnableIpForwarding ? "net.ipv4.ip_forward=1" : "net.ipv4.ip_forward=0"],
+            cancellationToken);
+
         if (!_options.EnableIpForwarding)
-            throw new InvalidOperationException("Gateway.EnableIpForwarding must be true when Linux gateway configuration is enabled.");
+            _logger.LogWarning("IP forwarding is disabled.");
 
         int prefixLength = ToPrefixLength(_options.SubnetMask);
         string networkCidr = GetNetworkAddress(_options.Address, _options.SubnetMask) + $"/{prefixLength}";
@@ -55,9 +88,6 @@ public sealed class GatewayServer
         await RunCommandAsync("ip", ["addr", "replace", $"{_options.Address}/{prefixLength}", "dev", _options.LanInterface], cancellationToken);
         await RunCommandAsync("ip", ["link", "set", "dev", _options.LanInterface, "up"], cancellationToken);
         
-        // 2. IP Forwarding-ni yoqish
-        await RunCommandAsync("sysctl", ["-w", "net.ipv4.ip_forward=1"], cancellationToken);
-
         // 3. DHCP (UDP 67, 68) paketlariga ruxsat berish
         await EnsureIptablesRuleAsync(["-A", "INPUT", "-i", _options.LanInterface, "-p", "udp", "--dport", "67:68", "--sport", "67:68", "-j", "ACCEPT"], cancellationToken);
 
@@ -66,30 +96,76 @@ public sealed class GatewayServer
         await EnsureIptablesRuleAsync(["-A", "FORWARD", "-i", _options.WanInterface, "-o", _options.LanInterface, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"], cancellationToken);
 
         // 5. NAT / MASQUERADE (Butun LAN subneti uchun)
-        await EnsureIptablesRuleAsync(["-t", "nat", "-A", "POSTROUTING", "-s", networkCidr, "-o", _options.WanInterface, "-j", "MASQUERADE"], cancellationToken);
+        var natRule = new[] { "-t", "nat", "-A", "POSTROUTING", "-s", networkCidr, "-o", _options.WanInterface, "-j", "MASQUERADE" };
+        if (_options.EnableNat)
+        {
+            await EnsureIptablesRuleAsync(natRule, cancellationToken);
+        }
+        else
+        {
+            var deleteRule = natRule.ToArray();
+            int appendIndex = Array.IndexOf(deleteRule, "-A");
+            if (appendIndex >= 0)
+                deleteRule[appendIndex] = "-D";
+            await RunCommandAsync("iptables", deleteRule, cancellationToken, throwOnError: false);
+        }
 
         _logger.LogInformation("Linux gateway configured successfully: {LanInterface} ({Subnet}) -> {WanInterface}", 
             _options.LanInterface, networkCidr, _options.WanInterface);
     }
 
-    public GatewayStatus GetStatus()
+    public async Task<GatewayStatus> GetStatusAsync(CancellationToken cancellationToken = default)
     {
         var interfaceUp = NetworkInterface.GetAllNetworkInterfaces()
             .Any(networkInterface => networkInterface.Name == _options.LanInterface && networkInterface.OperationalStatus == OperationalStatus.Up);
 
-        return new GatewayStatus(_options.Address, _options.SubnetMask, interfaceUp, _options.EnableIpForwarding);
+        bool ipForwardingEnabled = _options.EnableIpForwarding;
+        bool natEnabled = _options.EnableNat;
+        bool natStatusAvailable = true;
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        {
+            var forwardingState = await File.ReadAllTextAsync("/proc/sys/net/ipv4/ip_forward", cancellationToken);
+            ipForwardingEnabled = forwardingState.Trim() == "1";
+
+            if (Environment.UserName == "root")
+            {
+                try
+                {
+                    int prefixLength = ToPrefixLength(_options.SubnetMask);
+                    string networkCidr = GetNetworkAddress(_options.Address, _options.SubnetMask) + $"/{prefixLength}";
+                    string[] natCheck = ["-t", "nat", "-C", "POSTROUTING", "-s", networkCidr, "-o", _options.WanInterface, "-j", "MASQUERADE"];
+                    natEnabled = await RunCommandAsync("iptables", natCheck, cancellationToken, throwOnError: false) == 0;
+                }
+                catch (System.ComponentModel.Win32Exception ex)
+                {
+                    _logger.LogError(ex, "Unable to inspect the NAT rule because iptables could not be started.");
+                    natStatusAvailable = false;
+                }
+            }
+            else
+            {
+                natStatusAvailable = false;
+            }
+        }
+
+        return new GatewayStatus(
+            _options.Address,
+            _options.SubnetMask,
+            interfaceUp,
+            ipForwardingEnabled,
+            natEnabled,
+            natStatusAvailable);
     }
 
     public void LogStartup()
     {
-        var status = GetStatus();
         _logger.LogInformation(
-            "Gateway status: {Address}/{SubnetMask}; Interface ({LanInt}) up: {InterfaceUp}; IP forwarding: {IpForwarding}",
-            status.Address,
-            status.SubnetMask,
+            "Gateway configured: {Address}/{SubnetMask}; Interface ({LanInt}); IP forwarding requested: {IpForwarding}; NAT requested: {Nat}",
+            _options.Address,
+            _options.SubnetMask,
             _options.LanInterface,
-            status.InterfaceUp,
-            status.IpForwardingEnabled);
+            _options.EnableIpForwarding,
+            _options.EnableNat);
     }
 
     private async Task EnsureIptablesRuleAsync(IReadOnlyList<string> appendArguments, CancellationToken cancellationToken)
@@ -171,18 +247,34 @@ public sealed class GatewayServer
 
 public sealed class GatewayOptions
 {
-    public string Address { get; set; }
-    public string SubnetMask { get; set; }
-    public string PoolStart { get; set; }
-    public string PoolEnd { get; set; }
-    public bool EnableIpForwarding { get; set; } 
+    public required string Address { get; set; }
+    public required string SubnetMask { get; set; }
+    public required string PoolStart { get; set; }
+    public required string PoolEnd { get; set; }
+    public bool EnableIpForwarding { get; set; }
+    public bool EnableNat { get; set; }
     public bool ConfigureLinuxNetworking { get; set; }
-    public string WanInterface { get; set; }
-    public string LanInterface { get; set; }
+    public required string WanInterface { get; set; }
+    public required string LanInterface { get; set; }
+
+    public GatewayOptions Copy() => new()
+    {
+        Address = Address,
+        SubnetMask = SubnetMask,
+        PoolStart = PoolStart,
+        PoolEnd = PoolEnd,
+        EnableIpForwarding = EnableIpForwarding,
+        EnableNat = EnableNat,
+        ConfigureLinuxNetworking = ConfigureLinuxNetworking,
+        WanInterface = WanInterface,
+        LanInterface = LanInterface
+    };
 }
 
 public sealed record GatewayStatus(
     string Address,
     string SubnetMask,
     bool InterfaceUp,
-    bool IpForwardingEnabled);
+    bool IpForwardingEnabled,
+    bool NatEnabled,
+    bool NatStatusAvailable);

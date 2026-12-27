@@ -1,0 +1,35 @@
+@{
+    ViewData["Title"] = "DNS";
+    var config = (System.Text.Json.Nodes.JsonObject)ViewBag.Config;
+    var dns = config["Dns"]?.AsObject() ?? new System.Text.Json.Nodes.JsonObject();
+    var records = dns["Records"]?.AsObject();
+    var dnsText = records is null
+        ? ""
+        : string.Join("\n", records.Select(record => $"{record.Key}={record.Value}"));
+}
+
+<div class="container py-4">
+    <h1>DNS sozlamalari</h1>
+
+    @if (TempData["Success"] is string success)
+    {
+        <div class="alert alert-success">@success</div>
+    }
+    @if (TempData["Error"] is string error)
+    {
+        <div class="alert alert-danger">@error</div>
+    }
+
+    <div class="card">
+        <div class="card-body">
+            <form asp-action="SaveDns" method="post">
+                <div asp-antiforgery="true"></div>
+                <label class="form-label">Upstream DNS</label>
+                <input class="form-control" name="upstreamDns" value="@dns["UpstreamDns"]" />
+                <label class="form-label mt-3">DNS A yozuvlari (domain=ip)</label>
+                <textarea class="form-control font-monospace" name="recordsText" rows="12">@dnsText</textarea>
+                <button class="btn btn-primary mt-3" type="submit">Saqlash</button>
+            </form>
+        </div>
+    </div>
+</div>
