@@ -1,12 +1,17 @@
 using Microsoft.AspNetCore.Mvc;
 using NetworkServer.Services;
+using NetworkServer.Models;
+using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Authorization;
 
 namespace NetworkServer.Controllers;
 
+[Authorize]
 public class HomeController : Controller
 {
     private readonly DnsServer _dns;
@@ -15,6 +20,8 @@ public class HomeController : Controller
     private readonly PcapLoggerService _pcapLogger;
     private readonly ConfigurationService _configurationService;
     private readonly RealtimeLogService _realtimeLogs;
+    private readonly DiagnosticsService _diagnostics;
+    private readonly NetworkInterfaceService _networkInterfaces;
 
     public HomeController(
         DnsServer dns,
@@ -22,7 +29,9 @@ public class HomeController : Controller
         GatewayServer gateway,
         PcapLoggerService pcapLogger,
         ConfigurationService configurationService,
-        RealtimeLogService realtimeLogs)
+        RealtimeLogService realtimeLogs,
+        DiagnosticsService diagnostics,
+        NetworkInterfaceService networkInterfaces)
     {
         _dns = dns;
         _dhcp = dhcp;
@@ -30,6 +39,8 @@ public class HomeController : Controller
         _pcapLogger = pcapLogger;
         _configurationService = configurationService;
         _realtimeLogs = realtimeLogs;
+        _diagnostics = diagnostics;
+        _networkInterfaces = networkInterfaces;
     }
 
     public async Task<IActionResult> Index(CancellationToken cancellationToken)
@@ -37,6 +48,19 @@ public class HomeController : Controller
         ViewBag.DnsRecords = _dns.GetRecords();
         ViewBag.DhcpLeases = _dhcp.GetLeases();
         ViewBag.Gateway = await _gateway.GetStatusAsync(cancellationToken);
+        using (var process = Process.GetCurrentProcess())
+        {
+            ViewBag.SystemInfo = new SystemInfoViewModel(
+                Environment.MachineName,
+                RuntimeInformation.OSDescription,
+                RuntimeInformation.OSArchitecture.ToString(),
+                RuntimeInformation.ProcessArchitecture.ToString(),
+                RuntimeInformation.FrameworkDescription,
+                Environment.ProcessorCount,
+                TimeSpan.FromMilliseconds(Environment.TickCount64),
+                DateTime.Now - process.StartTime,
+                process.WorkingSet64);
+        }
         return View();
     }
 
@@ -52,6 +76,10 @@ public class HomeController : Controller
 
         var root = await _configurationService.ReadAsync(cancellationToken);
         ViewBag.Config = root;
+        ViewBag.DhcpReservationsText = string.Join(
+            Environment.NewLine,
+            _dhcp.GetReservations().Select(reservation =>
+                $"{string.Join(':', Enumerable.Range(0, reservation.Key.Length / 2).Select(index => reservation.Key.Substring(index * 2, 2)))}={reservation.Value}"));
         return View();
     }
 
@@ -91,29 +119,158 @@ public class HomeController : Controller
         return View();
     }
 
+    [HttpGet]
+    public async Task<IActionResult> Diagnostics(CancellationToken cancellationToken)
+    {
+        ViewBag.Checks = await _diagnostics.GetChecksAsync(cancellationToken);
+        return View();
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> Interfaces(
+        string? interfaceName,
+        CancellationToken cancellationToken)
+    {
+        var interfaces = await _networkInterfaces.GetInterfacesAsync(cancellationToken);
+        var selected = interfaces.FirstOrDefault(item =>
+            item.Name.Equals(interfaceName, StringComparison.Ordinal)) ??
+            (string.IsNullOrEmpty(interfaceName)
+                ? interfaces.FirstOrDefault(item => item.Type != NetworkInterfaceType.Loopback.ToString())
+                : null);
+        var profile = new InterfaceProfileInput
+        {
+            InterfaceName = selected?.Name ?? "",
+            Mode = "automatic"
+        };
+
+        if (selected is not null)
+        {
+            var root = await _configurationService.ReadAsync(cancellationToken);
+            if (root["Interfaces"]?["Profiles"]?[selected.Name] is JsonObject saved)
+            {
+                profile.Mode = saved["Mode"]?.GetValue<string>() ?? "automatic";
+                profile.Ipv4Address = saved["Ipv4Address"]?.GetValue<string>() ?? "";
+                profile.PrefixLength = saved["PrefixLength"]?.GetValue<int>() ?? 24;
+                profile.Gateway = saved["Gateway"]?.GetValue<string>() ?? "";
+                profile.DnsServers = saved["DnsServers"]?.GetValue<string>() ?? "";
+                profile.PppoeUsername = saved["PppoeUsername"]?.GetValue<string>() ?? "";
+            }
+        }
+
+        return View(new InterfacesPageViewModel(interfaces, profile, OperatingSystem.IsLinux()));
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> SaveInterfaceProfile(
+        InterfaceProfileInput profile,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _networkInterfaces.SaveProfileAsync(profile, cancellationToken);
+            TempData["Success"] = $"'{profile.InterfaceName}' interfeys sozlamasi saqlandi va qo'llandi.";
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or PlatformNotSupportedException or
+                                   IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            TempData["Error"] = ex.Message;
+        }
+
+        return RedirectToAction(nameof(Interfaces), new { interfaceName = profile.InterfaceName });
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> SetInterfaceState(
+        string interfaceName,
+        bool activate,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _networkInterfaces.SetDeviceStateAsync(interfaceName, activate, cancellationToken);
+            TempData["Success"] = $"'{interfaceName}' interfeys {(activate ? "yoqildi" : "o'chirildi")}.";
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or PlatformNotSupportedException or
+                                   IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            TempData["Error"] = ex.Message;
+        }
+
+        return RedirectToAction(nameof(Interfaces), new { interfaceName });
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> RestoreConfigBackup(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _configurationService.RestoreBackupAsync(cancellationToken);
+            TempData["Success"] = "Zaxira tiklandi. Barcha xizmatlarga qo'llanishi uchun ilovani qayta ishga tushiring.";
+        }
+        catch (Exception ex)
+        {
+            TempData["Error"] = ex.Message;
+        }
+
+        return RedirectToAction(nameof(Diagnostics));
+    }
+
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> SaveGateway(
         GatewayOptions options,
         bool applyNetworkSettings,
+        string? reservationsText,
         CancellationToken cancellationToken)
     {
         var previousOptions = _gateway.Options.Copy();
+        string previousReservations = string.Join(
+            Environment.NewLine,
+            _dhcp.GetReservations().Select(reservation =>
+                $"{string.Join(':', Enumerable.Range(0, reservation.Key.Length / 2).Select(index => reservation.Key.Substring(index * 2, 2)))}={reservation.Value}"));
         try
         {
+            GatewayServer.ValidateOptions(options);
             _gateway.UpdateOptions(options);
             _dhcp.UpdateOptions(options);
-            await _gateway.ConfigureAsync(cancellationToken, applyNetworkSettings);
-            await _configurationService.UpdateSectionAsync(
-                "Gateway",
-                JsonSerializer.SerializeToNode(options)?.AsObject() ?? new JsonObject(),
-                cancellationToken);
+            if (reservationsText is not null)
+                await _dhcp.UpdateReservationsAsync(reservationsText, cancellationToken);
+            bool networkSettingsChanged = applyNetworkSettings ||
+                options.ConfigureLinuxNetworking || options.EnableIpForwarding || options.EnableNat ||
+                previousOptions.ConfigureLinuxNetworking || previousOptions.EnableIpForwarding || previousOptions.EnableNat;
+            if (networkSettingsChanged)
+                await _gateway.ConfigureAsync(cancellationToken, force: true, previousOptions);
+            var updates = new Dictionary<string, JsonObject>
+            {
+                ["Gateway"] = JsonSerializer.SerializeToNode(options)?.AsObject() ?? new JsonObject()
+            };
+            if (reservationsText is not null)
+            {
+                var root = await _configurationService.ReadAsync(cancellationToken);
+                var dhcpSection = root["Dhcp"]?.AsObject().DeepClone().AsObject() ?? new JsonObject();
+                var reservationSection = new JsonObject();
+                foreach (var reservation in _dhcp.GetReservations())
+                {
+                    var displayMac = string.Join(':', Enumerable.Range(0, reservation.Key.Length / 2)
+                        .Select(index => reservation.Key.Substring(index * 2, 2)));
+                    reservationSection[displayMac] = reservation.Value.ToString();
+                }
+                dhcpSection["Reservations"] = reservationSection;
+                updates["Dhcp"] = dhcpSection;
+            }
+
+            await _configurationService.UpdateSectionsAsync(updates, cancellationToken);
             TempData["Success"] = "Gateway, DHCP va NAT sozlamalari saqlandi.";
         }
         catch (Exception ex)
         {
             _gateway.UpdateOptions(previousOptions);
             _dhcp.UpdateOptions(previousOptions);
+            if (reservationsText is not null)
+                await _dhcp.UpdateReservationsAsync(previousReservations, cancellationToken);
             TempData["Error"] = ex.Message;
         }
 
@@ -129,7 +286,9 @@ public class HomeController : Controller
     {
         try
         {
-            _dns.SetUpstreamDns(upstreamDns);
+            if (!IPAddress.TryParse(upstreamDns, out var upstreamAddress) ||
+                upstreamAddress.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+                throw new InvalidOperationException("Upstream DNS IPv4 manzil bo'lishi kerak.");
 
             var records = new Dictionary<string, IPAddress>(StringComparer.OrdinalIgnoreCase);
             foreach (var line in (recordsText ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -151,12 +310,13 @@ public class HomeController : Controller
             foreach (var record in records)
                 recordNode[record.Key] = record.Value.ToString();
 
-            var dnsSection = new JsonObject
-            {
-                ["UpstreamDns"] = upstreamDns.Trim(),
-                ["Records"] = recordNode
-            };
+            var root = await _configurationService.ReadAsync(cancellationToken);
+            var dnsSection = root["Dns"]?.AsObject().DeepClone().AsObject() ?? new JsonObject();
+            dnsSection["UpstreamDns"] = upstreamDns.Trim();
+            dnsSection["Records"] = recordNode;
             await _configurationService.UpdateSectionAsync("Dns", dnsSection, cancellationToken);
+            _dns.SetUpstreamDns(upstreamAddress.ToString());
+            _dns.ReplaceRecords(records);
             TempData["Success"] = "DNS sozlamalari saqlandi.";
         }
         catch (Exception ex)

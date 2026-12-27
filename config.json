@@ -1,4 +1,8 @@
 {
+  "Admin": {
+    "Username": "admin",
+    "PasswordHash": "pbkdf2-sha256$210000$kvVWRCgAb9F/vSMvQrGItA==$EB6pkomxdo4rkmOtKAC09fbJuq49JscFONKqxCbI8Zs="
+  },
   "Gateway": {
     "Address": "192.168.10.1",
     "SubnetMask": "255.255.255.0",
@@ -10,8 +14,15 @@
     "WanInterface": "eth0",
     "LanInterface": "eth1"
   },
+  "Dhcp": {
+    "LeaseSeconds": 86400,
+    "LeaseFile": "data/dhcp-leases.json",
+    "Reservations": {}
+  },
   "Dns": {
     "UpstreamDns": "8.8.8.8",
+    "CacheEnabled": true,
+    "MaximumCacheEntries": 2048,
     "Records": {
       "example.local": "192.168.10.1",
       "www.example.local": "192.168.10.1",
@@ -77,6 +88,8 @@
     }
   },
   "Logging": {
+    "Directory": "logs",
+    "RetentionDays": 14,
     "LogLevel": {
       "Default": "Information",
       "Microsoft.AspNetCore": "Warning"

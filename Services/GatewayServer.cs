@@ -17,30 +17,14 @@ public sealed class GatewayServer
         _options = configuration.GetSection("Gateway").Get<GatewayOptions>()
             ?? throw new InvalidOperationException("config.json: Gateway section is required.");
 
-        if (string.IsNullOrWhiteSpace(_options.Address) || !IPAddress.TryParse(_options.Address, out _))
-            throw new InvalidOperationException("config.json: Gateway:Address must be a valid IPv4 address.");
-
-        if (string.IsNullOrWhiteSpace(_options.SubnetMask) || !IPAddress.TryParse(_options.SubnetMask, out _))
-            throw new InvalidOperationException("config.json: Gateway:SubnetMask must be a valid IPv4 subnet mask.");
-
-        if (string.IsNullOrWhiteSpace(_options.PoolStart) || !IPAddress.TryParse(_options.PoolStart, out _))
-            throw new InvalidOperationException("config.json: Gateway:PoolStart must be a valid IPv4 address.");
-
-        if (string.IsNullOrWhiteSpace(_options.PoolEnd) || !IPAddress.TryParse(_options.PoolEnd, out _))
-            throw new InvalidOperationException("config.json: Gateway:PoolEnd must be a valid IPv4 address.");
-
-        if (string.IsNullOrWhiteSpace(_options.WanInterface) || string.IsNullOrWhiteSpace(_options.LanInterface))
-            throw new InvalidOperationException("config.json: Gateway:WanInterface and Gateway:LanInterface are required.");
+        ValidateOptions(_options);
     }
 
     public GatewayOptions Options => _options;
 
     public void UpdateOptions(GatewayOptions options)
     {
-        if (!IPAddress.TryParse(options.Address, out _))
-            throw new InvalidOperationException($"Invalid gateway address: {options.Address}");
-        if (!IPAddress.TryParse(options.SubnetMask, out _))
-            throw new InvalidOperationException($"Invalid gateway subnet mask: {options.SubnetMask}");
+        ValidateOptions(options);
 
         _options.Address = options.Address;
         _options.SubnetMask = options.SubnetMask;
@@ -53,7 +37,62 @@ public sealed class GatewayServer
         _options.LanInterface = options.LanInterface;
     }
 
-    public async Task ConfigureAsync(CancellationToken cancellationToken = default, bool force = false)
+    public static void ValidateOptions(GatewayOptions options)
+    {
+        if (!IPAddress.TryParse(options.Address, out var address) || address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+            throw new InvalidOperationException("Gateway address IPv4 formatida bo'lishi kerak.");
+        if (!IPAddress.TryParse(options.SubnetMask, out var mask) || mask.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+            throw new InvalidOperationException("Subnet mask IPv4 formatida bo'lishi kerak.");
+        if (!IPAddress.TryParse(options.PoolStart, out var poolStart) || poolStart.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+            throw new InvalidOperationException("DHCP pool boshlanishi IPv4 manzil bo'lishi kerak.");
+        if (!IPAddress.TryParse(options.PoolEnd, out var poolEnd) || poolEnd.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+            throw new InvalidOperationException("DHCP pool tugashi IPv4 manzil bo'lishi kerak.");
+        if (string.IsNullOrWhiteSpace(options.WanInterface) || string.IsNullOrWhiteSpace(options.LanInterface))
+            throw new InvalidOperationException("WAN va LAN interfeys nomlari kiritilishi kerak.");
+        if (options.WanInterface.Equals(options.LanInterface, StringComparison.Ordinal))
+            throw new InvalidOperationException("WAN va LAN interfeyslari bir xil bo'lishi mumkin emas.");
+
+        uint maskValue = ToUInt32(mask);
+        uint invertedMask = ~maskValue;
+        int prefix = ToPrefixLength(mask.ToString());
+        if (prefix == 0 || prefix > 30 || (invertedMask & (invertedMask + 1)) != 0)
+            throw new InvalidOperationException("Subnet mask noto'g'ri.");
+
+        uint start = ToUInt32(poolStart);
+        uint end = ToUInt32(poolEnd);
+        uint gateway = ToUInt32(address);
+        uint network = ToUInt32(GetNetworkAddress(address.ToString(), mask.ToString()));
+        uint broadcast = network | invertedMask;
+        if (gateway <= network || gateway >= broadcast)
+            throw new InvalidOperationException("Gateway IP subnetning network yoki broadcast manzili bo'lmasligi kerak.");
+        if (start > end)
+            throw new InvalidOperationException("DHCP pool boshlanishi tugashidan katta bo'lmasligi kerak.");
+        if (ToUInt32(GetNetworkAddress(poolStart.ToString(), mask.ToString())) != network ||
+            ToUInt32(GetNetworkAddress(poolEnd.ToString(), mask.ToString())) != network)
+            throw new InvalidOperationException("DHCP pool gateway subnetining ichida bo'lishi kerak.");
+        if (start <= network || end >= broadcast)
+            throw new InvalidOperationException("DHCP pool network va broadcast manzillarini o'z ichiga olmasligi kerak.");
+        if (start <= gateway && gateway <= end)
+            throw new InvalidOperationException("Gateway IP manzili DHCP pool ichida bo'lmasligi kerak.");
+    }
+
+    private static uint ToUInt32(IPAddress address)
+    {
+        var bytes = address.GetAddressBytes();
+        return ((uint)bytes[0] << 24) | ((uint)bytes[1] << 16) | ((uint)bytes[2] << 8) | bytes[3];
+    }
+
+    public static long GetPoolCapacity(GatewayOptions options)
+    {
+        var start = ToUInt32(IPAddress.Parse(options.PoolStart));
+        var end = ToUInt32(IPAddress.Parse(options.PoolEnd));
+        return end >= start ? (long)end - start + 1 : 0;
+    }
+
+    public async Task ConfigureAsync(
+        CancellationToken cancellationToken = default,
+        bool force = false,
+        GatewayOptions? previousOptions = null)
     {
         if (!force && !_options.ConfigureLinuxNetworking && !_options.EnableIpForwarding && !_options.EnableNat)
         {
@@ -73,9 +112,16 @@ public sealed class GatewayServer
         if (Environment.UserName != "root")
             throw new InvalidOperationException("Linux gateway configuration requires root privileges.");
 
+        if (previousOptions is not null)
+            await RemovePreviousRulesAsync(previousOptions, cancellationToken);
+
         await RunCommandAsync(
             "sysctl",
             ["-w", _options.EnableIpForwarding ? "net.ipv4.ip_forward=1" : "net.ipv4.ip_forward=0"],
+            cancellationToken);
+        await File.WriteAllTextAsync(
+            "/etc/sysctl.d/99-networkserver.conf",
+            $"net.ipv4.ip_forward={(_options.EnableIpForwarding ? 1 : 0)}{Environment.NewLine}",
             cancellationToken);
 
         if (!_options.EnableIpForwarding)
@@ -84,18 +130,27 @@ public sealed class GatewayServer
         int prefixLength = ToPrefixLength(_options.SubnetMask);
         string networkCidr = GetNetworkAddress(_options.Address, _options.SubnetMask) + $"/{prefixLength}";
 
-        // 1. IP manzilni LAN interfeysiga biriktirish va interfeysni ko'tarish
-        await RunCommandAsync("ip", ["addr", "replace", $"{_options.Address}/{prefixLength}", "dev", _options.LanInterface], cancellationToken);
-        await RunCommandAsync("ip", ["link", "set", "dev", _options.LanInterface, "up"], cancellationToken);
-        
-        // 3. DHCP (UDP 67, 68) paketlariga ruxsat berish
+        if (_options.ConfigureLinuxNetworking)
+        {
+            await RunCommandAsync("ip", ["addr", "replace", $"{_options.Address}/{prefixLength}", "dev", _options.LanInterface], cancellationToken);
+            await RunCommandAsync("ip", ["link", "set", "dev", _options.LanInterface, "up"], cancellationToken);
+        }
+
         await EnsureIptablesRuleAsync(["-A", "INPUT", "-i", _options.LanInterface, "-p", "udp", "--dport", "67:68", "--sport", "67:68", "-j", "ACCEPT"], cancellationToken);
 
-        // 4. Trafikni yo'naltirish (FORWARD chain)
-        await EnsureIptablesRuleAsync(["-A", "FORWARD", "-i", _options.LanInterface, "-o", _options.WanInterface, "-j", "ACCEPT"], cancellationToken);
-        await EnsureIptablesRuleAsync(["-A", "FORWARD", "-i", _options.WanInterface, "-o", _options.LanInterface, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"], cancellationToken);
+        var outboundForwardRule = new[] { "-A", "FORWARD", "-i", _options.LanInterface, "-o", _options.WanInterface, "-j", "ACCEPT" };
+        var inboundForwardRule = new[] { "-A", "FORWARD", "-i", _options.WanInterface, "-o", _options.LanInterface, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT" };
+        if (_options.EnableIpForwarding)
+        {
+            await EnsureIptablesRuleAsync(outboundForwardRule, cancellationToken);
+            await EnsureIptablesRuleAsync(inboundForwardRule, cancellationToken);
+        }
+        else
+        {
+            await DeleteIptablesRuleAsync(outboundForwardRule, cancellationToken);
+            await DeleteIptablesRuleAsync(inboundForwardRule, cancellationToken);
+        }
 
-        // 5. NAT / MASQUERADE (Butun LAN subneti uchun)
         var natRule = new[] { "-t", "nat", "-A", "POSTROUTING", "-s", networkCidr, "-o", _options.WanInterface, "-j", "MASQUERADE" };
         if (_options.EnableNat)
         {
@@ -103,15 +158,53 @@ public sealed class GatewayServer
         }
         else
         {
-            var deleteRule = natRule.ToArray();
-            int appendIndex = Array.IndexOf(deleteRule, "-A");
-            if (appendIndex >= 0)
-                deleteRule[appendIndex] = "-D";
-            await RunCommandAsync("iptables", deleteRule, cancellationToken, throwOnError: false);
+            await DeleteIptablesRuleAsync(natRule, cancellationToken);
         }
 
         _logger.LogInformation("Linux gateway configured successfully: {LanInterface} ({Subnet}) -> {WanInterface}", 
             _options.LanInterface, networkCidr, _options.WanInterface);
+    }
+
+    private async Task RemovePreviousRulesAsync(GatewayOptions previous, CancellationToken cancellationToken)
+    {
+        int previousPrefix = ToPrefixLength(previous.SubnetMask);
+        string previousNetwork = GetNetworkAddress(previous.Address, previous.SubnetMask) + $"/{previousPrefix}";
+
+        if (previous.ConfigureLinuxNetworking &&
+            (!previous.Address.Equals(_options.Address, StringComparison.Ordinal) ||
+             !previous.LanInterface.Equals(_options.LanInterface, StringComparison.Ordinal)))
+        {
+            await RunCommandAsync(
+                "ip",
+                ["addr", "del", $"{previous.Address}/{previousPrefix}", "dev", previous.LanInterface],
+                cancellationToken,
+                throwOnError: false);
+        }
+
+        if (!previous.LanInterface.Equals(_options.LanInterface, StringComparison.Ordinal))
+        {
+            await DeleteIptablesRuleAsync(
+                ["-A", "INPUT", "-i", previous.LanInterface, "-p", "udp", "--dport", "67:68", "--sport", "67:68", "-j", "ACCEPT"],
+                cancellationToken);
+        }
+
+        var oldOutboundForward = new[] { "-A", "FORWARD", "-i", previous.LanInterface, "-o", previous.WanInterface, "-j", "ACCEPT" };
+        var oldInboundForward = new[] { "-A", "FORWARD", "-i", previous.WanInterface, "-o", previous.LanInterface, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT" };
+        if (!previous.EnableIpForwarding ||
+            !previous.LanInterface.Equals(_options.LanInterface, StringComparison.Ordinal) ||
+            !previous.WanInterface.Equals(_options.WanInterface, StringComparison.Ordinal))
+        {
+            await DeleteIptablesRuleAsync(oldOutboundForward, cancellationToken);
+            await DeleteIptablesRuleAsync(oldInboundForward, cancellationToken);
+        }
+
+        var oldNatRule = new[] { "-t", "nat", "-A", "POSTROUTING", "-s", previousNetwork, "-o", previous.WanInterface, "-j", "MASQUERADE" };
+        if (!previous.EnableNat ||
+            !previousNetwork.Equals(GetNetworkAddress(_options.Address, _options.SubnetMask) + $"/{ToPrefixLength(_options.SubnetMask)}", StringComparison.Ordinal) ||
+            !previous.WanInterface.Equals(_options.WanInterface, StringComparison.Ordinal))
+        {
+            await DeleteIptablesRuleAsync(oldNatRule, cancellationToken);
+        }
     }
 
     public async Task<GatewayStatus> GetStatusAsync(CancellationToken cancellationToken = default)
@@ -184,6 +277,28 @@ public sealed class GatewayServer
             return; // Qoida allaqachon mavjud
 
         await RunCommandAsync("iptables", appendArguments, cancellationToken);
+    }
+
+    private static async Task DeleteIptablesRuleAsync(
+        IReadOnlyList<string> appendArguments,
+        CancellationToken cancellationToken)
+    {
+        var deleteArguments = appendArguments.ToArray();
+        int appendIndex = Array.IndexOf(deleteArguments, "-A");
+        if (appendIndex >= 0)
+            deleteArguments[appendIndex] = "-D";
+
+        var checkArguments = appendArguments.ToArray();
+        int checkIndex = Array.IndexOf(checkArguments, "-A");
+        if (checkIndex >= 0)
+            checkArguments[checkIndex] = "-C";
+
+        for (int attempt = 0; attempt < 100; attempt++)
+        {
+            if (await RunCommandAsync("iptables", checkArguments, cancellationToken, throwOnError: false) != 0)
+                return;
+            await RunCommandAsync("iptables", deleteArguments, cancellationToken);
+        }
     }
 
     private static async Task<int> RunCommandAsync(string fileName, IEnumerable<string> arguments, CancellationToken cancellationToken, bool throwOnError = true)

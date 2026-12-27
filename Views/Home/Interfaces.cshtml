@@ -1,0 +1,142 @@
+@model NetworkServer.Models.InterfacesPageViewModel
+@{
+    ViewData["Title"] = "Interfeyslar";
+    var profile = Model.Profile;
+}
+
+<div class="container py-4">
+    <h1>Network interfeyslar</h1>
+
+    @if (TempData["Success"] is string success)
+    {
+        <div class="alert alert-success">@success</div>
+    }
+    @if (TempData["Error"] is string error)
+    {
+        <div class="alert alert-danger">@error</div>
+    }
+
+    @if (!Model.IsLinux)
+    {
+        <div class="alert alert-warning">Interfeyslarni NetworkManager orqali boshqarish faqat Linux'da ishlaydi.</div>
+    }
+    else
+    {
+        <div class="alert alert-warning">
+            Sozlama darhol qo'llanadi. Serverga shu interfeys orqali ulangan bo'lsangiz, boshqaruv sahifasiga ulanish uzilishi mumkin.
+            PPPoE paroli config.json'da saqlanadi; fayl ruxsati Linux'da faqat egasiga beriladi.
+        </div>
+    }
+
+    <div class="row g-3">
+        @foreach (var networkInterface in Model.Interfaces)
+        {
+            <div class="col-xl-6">
+                <div class="card h-100">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <strong>@networkInterface.Name</strong>
+                        <span class="badge @(networkInterface.Status == "Up" ? "text-bg-success" : "text-bg-secondary")">
+                            @networkInterface.Status
+                        </span>
+                    </div>
+                    <div class="card-body">
+                        <dl class="row mb-3">
+                            <dt class="col-sm-4">Tavsif</dt><dd class="col-sm-8">@networkInterface.Description</dd>
+                            <dt class="col-sm-4">Turi / tezligi</dt><dd class="col-sm-8">@networkInterface.Type / @networkInterface.Speed</dd>
+                            <dt class="col-sm-4">MAC</dt><dd class="col-sm-8">@(string.IsNullOrEmpty(networkInterface.MacAddress) ? "—" : networkInterface.MacAddress)</dd>
+                            <dt class="col-sm-4">IPv4</dt><dd class="col-sm-8">@(string.IsNullOrEmpty(networkInterface.Ipv4Addresses) ? "—" : networkInterface.Ipv4Addresses)</dd>
+                            <dt class="col-sm-4">IPv6</dt><dd class="col-sm-8">@(string.IsNullOrEmpty(networkInterface.Ipv6Addresses) ? "—" : networkInterface.Ipv6Addresses)</dd>
+                            <dt class="col-sm-4">Gateway</dt><dd class="col-sm-8">@(string.IsNullOrEmpty(networkInterface.Gateways) ? "—" : networkInterface.Gateways)</dd>
+                            <dt class="col-sm-4">Saqlangan rejim</dt><dd class="col-sm-8">@(networkInterface.ProfileMode ?? "—")</dd>
+                        </dl>
+                        <div class="d-flex gap-2">
+                            <a class="btn btn-outline-primary btn-sm"
+                               asp-action="Interfaces" asp-route-interfaceName="@networkInterface.Name">Sozlash</a>
+                            <form asp-action="SetInterfaceState" method="post"
+                                  onsubmit="return confirm('Interfeys holatini almashtirishga ishonchingiz komilmi?')">
+                                @Html.AntiForgeryToken()
+                                <input type="hidden" name="interfaceName" value="@networkInterface.Name" />
+                                <input type="hidden" name="activate" value="@(networkInterface.Status != "Up" ? "true" : "false")" />
+                                <button class="btn btn-outline-secondary btn-sm" type="submit">
+                                    @(networkInterface.Status == "Up" ? "O'chirish" : "Yoqish")
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        }
+    </div>
+
+    @if (Model.Interfaces.Count == 0)
+    {
+        <div class="alert alert-info mt-3">Tarmoq interfeyslari topilmadi.</div>
+    }
+
+    @if (!string.IsNullOrEmpty(profile.InterfaceName))
+    {
+        <div class="card mt-4">
+            <div class="card-header">@(profile.InterfaceName) — sozlash</div>
+            <div class="card-body">
+                <form asp-action="SaveInterfaceProfile" method="post"
+                      onsubmit="return confirm('Bu o‘zgarish hozir qo‘llanadi va tarmoq ulanishini uzishi mumkin. Davom etasizmi?')">
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" id="InterfaceName" name="InterfaceName" value="@profile.InterfaceName" />
+                    <div class="row g-3">
+                        <div class="col-md-4">
+                            <label class="form-label" for="Mode">Ulanish rejimi</label>
+                            <select class="form-select" id="Mode" name="Mode">
+                                <option value="automatic" selected="@(profile.Mode == "automatic")">Automatic (DHCP)</option>
+                                <option value="manual" selected="@(profile.Mode == "manual")">Manual IPv4</option>
+                                <option value="pppoe" selected="@(profile.Mode == "pppoe")">PPPoE</option>
+                            </select>
+                        </div>
+                        <div class="col-md-4 manual-setting">
+                            <label class="form-label" for="Ipv4Address">IPv4 manzil</label>
+                            <input class="form-control" id="Ipv4Address" name="Ipv4Address" value="@profile.Ipv4Address" placeholder="192.168.10.1" />
+                        </div>
+                        <div class="col-md-4 manual-setting">
+                            <label class="form-label" for="PrefixLength">Prefix (CIDR)</label>
+                            <input class="form-control" type="number" min="1" max="32" id="PrefixLength" name="PrefixLength" value="@profile.PrefixLength" />
+                        </div>
+                        <div class="col-md-6 manual-setting">
+                            <label class="form-label" for="Gateway">Gateway (ixtiyoriy)</label>
+                            <input class="form-control" id="Gateway" name="Gateway" value="@profile.Gateway" placeholder="192.168.10.1" />
+                        </div>
+                        <div class="col-md-6 manual-setting">
+                            <label class="form-label" for="DnsServers">DNS serverlar (vergul bilan, ixtiyoriy)</label>
+                            <input class="form-control" id="DnsServers" name="DnsServers" value="@profile.DnsServers" placeholder="1.1.1.1, 8.8.8.8" />
+                        </div>
+                        <div class="col-md-6 pppoe-setting">
+                            <label class="form-label" for="PppoeUsername">PPPoE foydalanuvchi nomi</label>
+                            <input class="form-control" id="PppoeUsername" name="PppoeUsername" value="@profile.PppoeUsername" autocomplete="off" />
+                        </div>
+                        <div class="col-md-6 pppoe-setting">
+                            <label class="form-label" for="PppoePassword">PPPoE paroli</label>
+                            <input class="form-control" type="password" id="PppoePassword" name="PppoePassword"
+                                   autocomplete="new-password" placeholder="Saqlangan parolni o'zgartirmaslik uchun bo'sh qoldiring" />
+                        </div>
+                    </div>
+                    <button class="btn btn-primary mt-3" type="submit">Saqlash va qo'llash</button>
+                </form>
+            </div>
+        </div>
+    }
+</div>
+
+<script>
+    (() => {
+        const mode = document.getElementById('Mode');
+        if (!mode) return;
+        const updateFields = () => {
+            document.querySelectorAll('.manual-setting').forEach(element => {
+                element.hidden = mode.value !== 'manual';
+            });
+            document.querySelectorAll('.pppoe-setting').forEach(element => {
+                element.hidden = mode.value !== 'pppoe';
+            });
+        };
+        mode.addEventListener('change', updateFields);
+        updateFields();
+    })();
+</script>

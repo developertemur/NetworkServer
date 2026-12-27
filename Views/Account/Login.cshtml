@@ -1,0 +1,17 @@
+@{
+    ViewData["Title"] = "Administrator kirishi";
+}
+
+<div class="container py-5" style="max-width: 480px;">
+    <h1 class="mb-4">Administrator kirishi</h1>
+    <form asp-action="Login" method="post" class="card card-body">
+        @Html.AntiForgeryToken()
+        <input type="hidden" name="returnUrl" value="@ViewBag.ReturnUrl" />
+        <div asp-validation-summary="ModelOnly" class="text-danger mb-3"></div>
+        <label class="form-label" for="username">Login</label>
+        <input class="form-control mb-3" id="username" name="username" autocomplete="username" required />
+        <label class="form-label" for="password">Parol</label>
+        <input class="form-control mb-3" id="password" name="password" type="password" autocomplete="current-password" required />
+        <button class="btn btn-primary" type="submit">Kirish</button>
+    </form>
+</div>

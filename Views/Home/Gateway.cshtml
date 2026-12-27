@@ -49,6 +49,10 @@
                         <label class="form-label">DHCP pool tugashi</label>
                         <input class="form-control" name="PoolEnd" value="@gateway["PoolEnd"]" />
                     </div>
+                    <div class="col-12">
+                        <label class="form-label">DHCP rezervatsiyalar (har qatorda MAC=IP)</label>
+                        <textarea class="form-control font-monospace" name="reservationsText" rows="5">@ViewBag.DhcpReservationsText</textarea>
+                    </div>
                     <datalist id="networkInterfaces">
                         @foreach (var interfaceName in ViewBag.NetworkInterfaces)
                         {
